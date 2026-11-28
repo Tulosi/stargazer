@@ -75,6 +75,16 @@ Stargazer turns that export into a visual gallery you can actually comb through.
 
 Newer export later? Use **Merge CSV** to fold it into your existing list without losing your stars, deletions or NSFW marks.
 
+## Install it as an app
+
+The hosted site can be installed so it opens in its own window with its own icon, like any other app:
+
+- **iPhone and iPad (Safari):** tap Share, then **Add to Home Screen**.
+- **Android (Chrome):** open the menu and choose **Install app** (or **Add to Home screen**).
+- **Desktop (Chrome, Edge):** click the install icon at the right end of the address bar.
+
+Once installed, the app itself opens even with no connection, so your list, filters and edits are there offline. Previews still need the internet, and nothing from Reddit, the archives or the media hosts is kept by the app beyond your browser's usual cache. On iPhone and iPad, an installed app keeps its own storage separate from Safari's, so open or sign in to your list again inside it the first time.
+
 ## Use it entirely on your own computer
 
 Yes, no account and no server of mine are involved:
