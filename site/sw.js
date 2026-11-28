@@ -1,0 +1,40 @@
+/* Stargazer service worker: lets the installed app open with no connection.
+   It only ever touches the app's own files (the page, config.js, the manifest and icons).
+   Everything else (Supabase sign-in and sync, Reddit, the archives, RedGifs, pictures and clips,
+   the local relay, stargazer.zip) is left to the browser and never cached here.
+   The page and config.js are network first, so a deploy or a new Supabase key shows up on the next load;
+   the cached copy is only used when the network fails. */
+const CACHE = 'stargazer-shell-v1';
+const SHELL = ['./', 'index.html', 'config.js', 'manifest.webmanifest',
+  'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/apple-touch-icon.png'];
+const BASE = new URL('./', self.location).href;
+const OWN = new Set(SHELL.map(p => new URL(p, BASE).href));
+
+self.addEventListener('install', e => {
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(p => new Request(p, {cache: 'reload'})))).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', e => {
+  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('stargazer-shell-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+});
+self.addEventListener('fetch', e => {
+  const r = e.request;
+  if(r.method !== 'GET') return;
+  const u = new URL(r.url); u.search = ''; u.hash = '';
+  const nav = r.mode === 'navigate' && u.href.startsWith(BASE) && (u.href === BASE || u.href === BASE + 'index.html');
+  if(!nav && !OWN.has(u.href)) return;          // not ours: the browser handles it as if there were no service worker
+  const key = nav ? BASE + 'index.html' : u.href;
+  const icon = /\/icons\/|manifest\.webmanifest$/.test(key);
+  e.respondWith((async () => {
+    const c = await caches.open(CACHE);
+    if(icon){ const hit = await c.match(key); if(hit) return hit; }
+    try{
+      const res = await fetch(r);
+      if(res.ok && res.type === 'basic') c.put(key, res.clone());
+      return res;
+    }catch(err){
+      const hit = await c.match(key);
+      if(hit) return hit;
+      throw err;
+    }
+  })());
+});
