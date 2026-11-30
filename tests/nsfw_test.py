@@ -16,7 +16,8 @@ with sync_playwright() as p:
     pg.goto(PAGE); pg.wait_for_timeout(1200); ev = pg.evaluate
     pg.click('#decktoggle'); check('Show text posts is off by default', ev("document.getElementById('showtext').checked")==False and ev('state.showText')==False); pg.evaluate("document.getElementById('showtext').click()"); ev(SEED); pg.click('#nsfwseg [data-m=blur]'); pg.wait_for_timeout(500)
     btn = lambda i: 'Not NSFW' if ev("document.querySelector('article.card[data-id=\"%s\"] .nsfwb').getAttribute('aria-pressed')" % i) == 'true' else 'Mark NSFW'
-    click = lambda i: (pg.dispatch_event('article.card[data-id="%s"] .nsfwb' % i, 'click'), pg.wait_for_timeout(500))
+    # a card's tray is built when it is hovered, focused or touched (Nov 2026 speed pass): build it the same way before pressing its button
+    click = lambda i: (pg.evaluate("id=>ensureLayer(document.querySelector('article.card[data-id=\"'+id+'\"]'))", i), pg.dispatch_event('article.card[data-id="%s"] .nsfwb' % i, 'click'), pg.wait_for_timeout(500))
     perma = lambda i: ev("ROWS.find(r=>r.id==='%s').perma" % i)
     check('buttons start as Mark NSFW / Not NSFW', btn('aaaa11') == 'Mark NSFW' and btn('bbbb22') == 'Not NSFW')
     click('aaaa11')

@@ -1525,7 +1525,6 @@ const farIO = new IntersectionObserver(es=>{
   for(const e of es){
     const c = e.target;
     if(e.isIntersecting){
-      ensureLayer(c);
       if(!c._far) continue; c._far = false;
       for(const m of c.querySelectorAll('.thumb [data-far]')){ m.setAttribute('src', m.dataset.far); delete m.dataset.far; }
     } else if(!c._far){
@@ -1537,6 +1536,12 @@ const farIO = new IntersectionObserver(es=>{
     }
   }
 },{rootMargin:'300% 0px'});
+/* Trays are built where they can be seen (Nov 2026 speed pass): one screen ahead when every card shows its info (Show always, and List rows);
+   otherwise only on the card that is hovered, focused, held or opened (ensureLayer is called there, and by pickFocus for the touch focus card).
+   They used to be built three screens ahead in every mode, which was most of the scripting while flicking through a long feed on a phone. */
+const layersShown = () => document.body.classList.contains('cm-always') || document.body.classList.contains('layout-list');
+const layerIO = new IntersectionObserver(es=>{ if(!layersShown()) return; for(const e of es) if(e.isIntersecting) ensureLayer(e.target); },{rootMargin:'100% 0px'});
+function rewatchLayers(){ for(const c of cardEls.values()) if(c.isConnected){ layerIO.unobserve(c); layerIO.observe(c); } }   // after a switch to Show always or List: build what is now visible
 /* The tray (.layer: info, links, the action pill, the player bar) is most of a card's elements, so it is built on demand (audit 2, item 7):
    for the first cards on the page, for cards within about three screens (farIO), and whenever it is opened, focused, hovered or playing.
    A card far from the screen gives its tray back (dropLayer) unless it is open, focused, hovered or playing. el._lh keeps the markup;
@@ -1564,7 +1569,7 @@ function buildCard(p, eager){
   el.dataset.id = p.id; el._eager = !!eager;
   if(typeof SEL!=='undefined' && SEL.on && SEL.ids.has(p.id)) el.classList.add('sel');
   fillCard(el,p);
-  cardIO.observe(el); farIO.observe(el);
+  cardIO.observe(el); farIO.observe(el); layerIO.observe(el);
   return el;
 }
 /* ---------- thumbnail loading: near the viewport only, a few at a time, with a back-off when an image host pushes back ---------- */
@@ -1958,7 +1963,7 @@ function isBlank(p){
   return !!IMGFAIL[p.id] || !(playSources(m).length || imgCandidates(p).length);
 }
 const isUnavailable = p => isDead(p) || isBlank(p);
-function metaReady(){ metaOK = true; updateDeadCount(); if(state.hideBroken) refresh(true); resolveReveddit(); }
+function metaReady(){ metaOK = true; updateDeadCount(); if(state.hideBroken) refresh(true); resolveReveddit(); setTimeout(()=>{ try{ rgSweep(); }catch(e){} }, 1500); }
 /* Posts that link to a Reveddit page: borrow the thumbnail and media of the post they point at. */
 async function resolveReveddit(){
   const todo = POSTS.filter(p=>{ const m = metaOf(p); return m && m.rd && !m.rdDone; });
@@ -2216,7 +2221,7 @@ function rgApply(p,res){
   else { m.v = res.v; if(res.ha!==undefined){ m.rgDone = 1; } if(res.ha!==undefined) m.ha = res.ha ? 1 : 0; if(res.vh && res.vh!==res.v) m.vh = res.vh; if(!m.th && res.th) m.th = res.th; if(res.w && res.h){ m.w = res.w; m.h = res.h; } if(res.d) m.d = res.d; }
   clearTimeout(rgSave); rgSave = setTimeout(saveCache,1500);
   const el = cardEls.get(p.id); if(el) fillCard(el,p);
-  if(res.gone) updateDeadCount();
+  if(res.gone){ updateDeadCount(); if(state.hideBroken && typeof metaRefresh==='function') metaRefresh(); }   // Hide broken media takes it out of the feed now
 }
 function updateAdvRg(){
   const el = $('advRg'); if(!el) return;
@@ -2245,6 +2250,8 @@ async function rgRun(p){
   if(res) rgApply(p,res);
 }
 const rgBusy = new Set(), rgQueue = []; let rgRunning = false, rgFails = 0;
+const RGP = new Map();   // RedGifs lookups in flight for one post (a tap's early start and full screen share one)
+function rgRunOnce(p){ if(!RGP.has(p.id)){ const pr = rgRun(p).catch(()=>{}).finally(()=>RGP.delete(p.id)); RGP.set(p.id, pr); } return RGP.get(p.id); }
 async function rgPump(){
   if(rgRunning) return; rgRunning = true;
   try{
@@ -2288,6 +2295,24 @@ const rgIO = new IntersectionObserver(es=>{
   rgPump();
 },{rootMargin:'400px'});
 function rgWatch(el,p){ if(rgNeeds(p)) rgIO.observe(el); else rgIO.unobserve(el); }
+/* Deleted RedGifs clips are found before anyone scrolls or swipes to them (Nov 2026): once the list's previews are in, every RedGifs post RedGifs has
+   not answered for yet is looked up in the background (feed order, 25 per request through rgPump's pacing; the answers are cached in RGC for later
+   visits), so a deleted one is marked broken and leaves the feed instead of showing RedGifs' "deleted" player. Full screen also looks a few posts
+   ahead in the direction of travel first (rgAhead). */
+function rgSweep(){
+  if(MODE!=='csv') return;
+  let n = 0;
+  for(const p of list){ const m = metaOf(p); if(m && !m.rgDone && !m.rgGone && rgNeeds(p) && !rgBusy.has(p.id)){ rgBusy.add(p.id); rgQueue.push(p); n++; } }
+  if(n) rgPump();
+}
+function rgAhead(p, d){
+  let i = list.indexOf(p); if(i < 0) return;
+  const want = [];
+  for(let k=1; k<=4; k++) for(const dir of (d ? [d] : [1,-1])){ const q = list[i+dir*k]; if(q && rgNeeds(q) && !want.includes(q)) want.push(q); }
+  if(!want.length) return;
+  for(const q of want){ const j = rgQueue.indexOf(q); if(j >= 0) rgQueue.splice(j,1); rgBusy.add(q.id); }
+  rgQueue.unshift(...want); rgPump();   // ahead of the background sweep
+}
 
 /* ---------- full-screen viewer ---------- */
 const VIEW = {hist:false, popping:false, root:$('viewer'), stage:document.querySelector('#viewer .vstage'), token:0, opener:null, fs:false};
@@ -2304,7 +2329,7 @@ function viewerGallery(i){
   VIEW.root.querySelector('.vcount').textContent = (g.i+1)+' / '+n;
 }
 /* Previous / next post, in the order of the gallery behind (only posts that have something to show full screen). */
-const viewable = p => MEDIA_KINDS.has(mediaOf(p)) && !!(imgCandidates(p)[0] || playSources(metaOf(p))[0]);
+const viewable = p => MEDIA_KINDS.has(mediaOf(p)) && !(metaOf(p) && metaOf(p).rgGone) && !!(imgCandidates(p)[0] || playSources(metaOf(p))[0]);   // a deleted RedGifs clip is skipped, never shown
 function neighbour(d){
   let i = list.indexOf(VIEW.cur);
   if(i < 0){ if(!(VIEW.idx >= 0)) return null; i = d > 0 ? VIEW.idx - 1 : VIEW.idx; }   // the post on screen just left the list (removed, or hidden by a filter): its old place still says where the others are
@@ -2386,6 +2411,18 @@ function viewerFail(){
   VIEW.root.querySelectorAll('.vctl').forEach(n=>n.remove());
   VIEW.stage.replaceChildren(goneNote('Nothing to show for this post.'));
 }
+/* While a post shows, the next one in the direction of travel is fetched quietly (its picture, or the start of its clip), so a swipe opens into it
+   without the wait (Nov 2026 speed pass). One post ahead only, replaced at every step. */
+function warmNext(p, d){
+  const q = (function(){ let i = list.indexOf(p); if(i < 0) return null; for(let j=i+(d||1); j>=0 && j<list.length; j+=(d||1)) if(viewable(list[j])) return list[j]; return null; })();
+  if(VIEW.warm){ VIEW.warm.removeAttribute('src'); try{ VIEW.warm.load(); }catch(e){} VIEW.warm = null; }
+  if(!q || q===VIEW.warmFor) return; VIEW.warmFor = q;
+  const m = metaOf(q) || {};
+  if(m.yt || (m.gl && m.gl.length > 1)) return;
+  const vids = [m.vh, ...(rgSlug(q) ? rgHdList(m) : []), ...playSources(m)].filter(u=>u && /^https?:/.test(u) && !isGifFile(u) && !rgStale(u) && !isArchiveUrl(u));
+  if(vids[0] && /^(gif|video)$/.test(mediaOf(q))){ const w = document.createElement('video'); w.muted = true; w.preload = 'auto'; w.src = vids[0]; VIEW.warm = w; return; }
+  const im = fullResCandidates(q, '')[0]; if(im){ const i2 = new Image(); i2.referrerPolicy = 'no-referrer'; i2.decoding = 'async'; i2.src = im; }
+}
 function viewerPost(d){
   if(VIEW.root.hidden || !VIEW.cur) return;
   const n = neighbour(d); if(!n) return;
@@ -2406,6 +2443,7 @@ const viewerStep = d => { if(VIEW.gal && !VIEW.root.hidden) viewerGallery(VIEW.g
 addEventListener('popstate',()=>{ if(!VIEW.root.hidden){ VIEW.popping = true; try{ closeViewer(); }finally{ VIEW.popping = false; } } });
 function closeViewer(){
   if(VIEW.root.hidden) return;
+  if(VIEW.warm){ VIEW.warm.removeAttribute('src'); try{ VIEW.warm.load(); }catch(e){} VIEW.warm = null; } VIEW.warmFor = null;
   SLIDE.busy = false; stageY(0); VIEW.root.querySelectorAll('.vghost').forEach(g=>g.remove());
   VIEW.token++;
   if(VIEW.gal){
@@ -2505,6 +2543,8 @@ async function openViewer(p, opts){
   const thumbSrc = thumbImg ? (thumbImg.currentSrc || thumbImg.src) : '';
   const mkImg = url => { const im = new Image(); im.referrerPolicy = 'no-referrer'; im.alt = titleOf(p); im.src = url; return im; };
   if(!opts.keep){ VIEW.opener = document.activeElement; VIEW.first = p; VIEW.dir = 0; VIEW.hush = false; }   // a new full-screen session shows the overlay on its first post; moving on (keep) leaves VIEW.hush as viewerPost set it
+  try{ rgAhead(p, VIEW.dir); }catch(e){}   // look the next RedGifs posts up now, so a deleted one is known (and skipped) before the swipe reaches it
+  setTimeout(()=>{ if(tok===VIEW.token && !VIEW.root.hidden) try{ warmNext(p, VIEW.dir || 1); }catch(e){} }, 600);   // after this post has had its head start
   VIEW.cur = p; VIEW.idx = list.indexOf(p); updatePostNav(); paintChrome(p); loadViewFill(p);
   VIEW.stage.replaceChildren(); VIEW.root.querySelectorAll('.vctl').forEach(n=>n.remove()); VIEW.root.classList.remove('vplaying'); VIEW.root.classList.toggle('vidle', !!VIEW.hush);   // a hushed session keeps the overlay down on the new post
   VIEW.root.hidden = false; document.body.classList.add('viewing');
@@ -2538,8 +2578,15 @@ async function openViewer(p, opts){
     }
     return;
   }
-  if(rgNeeds(p) && (!rgBusy.has(p.id) || (m && m.rgDone))){ rgBusy.add(p.id); try{ await rgRun(p); }catch(e){} if(tok!==VIEW.token) return; m = metaOf(p); }
-  const vlist = m ? [...(m.rgGone || !rgSlug(p) ? [m.vh] : rgHdList(m)), ...playSources(m).filter(u=>!/^(yt|rg):/.test(u)), m.v].filter((u,i,a)=>u && a.indexOf(u)===i && !isGifFile(u)) : [];
+  /* The tile's clip, when it is playing, is a file that works right now (often already in the browser's cache): full screen starts on it at once
+     instead of waiting for a RedGifs lookup (needed again whenever RedGifs' signed addresses have run out), which then runs in the background. */
+  const tv = card && card.querySelector('.thumb > video.clip'), tileSrc = tv && !tv.error && tv.readyState >= 2 ? (tv.currentSrc || tv.src || '') : '';
+  if(rgNeeds(p)){
+    const pr = RGP.get(p.id) || ((!rgBusy.has(p.id) || (m && m.rgDone)) ? (rgBusy.add(p.id), rgRunOnce(p)) : null);
+    if(pr && !tileSrc){ await pr; if(tok!==VIEW.token) return; m = metaOf(p); }
+  }
+  const hdOk = m && m.vh && !rgStale(m.vh);
+  const vlist = m ? [...(tileSrc && !hdOk ? [tileSrc] : []), ...(m.rgGone || !rgSlug(p) ? [m.vh] : rgHdList(m)), ...playSources(m).filter(u=>!/^(yt|rg):/.test(u)), m.v].filter((u,i,a)=>u && a.indexOf(u)===i && !isGifFile(u)) : [];
   const rgEmbed = () => {
     /* No clip file to play at all (or every file failed): fall back to RedGifs' own player, which has sound and its own controls. */
     const f = document.createElement('iframe');
@@ -2582,6 +2629,7 @@ async function openViewer(p, opts){
     function rgLast(){
       (allGone ? rgFilesGone(p, vlist[vlist.length-1]) : Promise.resolve(false)).then(gone=>{
         if(tok!==VIEW.token) return;
+        if(gone && VIEW.dir && neighbour(VIEW.dir)){ toast('Skipped a clip that was deleted from RedGifs.'); viewerPost(VIEW.dir); return; }   // moving through posts: never stop on it
         if(gone){ VIEW.stage.replaceChildren(goneNote('This clip has been removed from RedGifs.')); VIEW.root.querySelectorAll('.vctl').forEach(n=>n.remove()); }
         else rgEmbed();
       });
@@ -2974,6 +3022,8 @@ document.addEventListener('keydown',e=>{
 (function(){
   let sy = null, sc = null;
   $('grid').addEventListener('pointerdown',e=>{ const h = e.target.closest && e.target.closest('.lhandle, .lh-close'); if(h){ sy = e.clientY; sc = h; } });
+  /* a tap is on its way to full screen: start a RedGifs lookup it will need while the finger is still down */
+  $('grid').addEventListener('pointerdown',e=>{ const c = e.target.closest && e.target.closest('.card'), p = c && c._p; if(p && !e.target.closest('button') && rgNeeds(p) && !RGP.has(p.id)){ rgBusy.add(p.id); rgRunOnce(p); } },{passive:true});
   $('grid').addEventListener('pointerup',e=>{
     if(sy===null) return; const dy = e.clientY - sy, h = sc; sy = sc = null;
     const c = h.closest('.card'); if(!c || Math.abs(dy) < 18) return;
@@ -3092,7 +3142,7 @@ $('grid').addEventListener('click',e=>{
 
 function renderMore(){
   const grid = $('grid'), end = Math.min(list.length, shown+PAGE), frag = document.createDocumentFragment();
-  for(let k=shown;k<end;k++){ const p=list[k]; let el=cardEls.get(p.id); if(!el){ el=buildCard(p, k < 48); cardEls.set(p.id,el);} if(k < cols){ const im = el.querySelector('.thumb > img'); if(im) im.fetchPriority = 'high'; } frag.appendChild(el); }   // the first row is what people see first
+  for(let k=shown;k<end;k++){ const p=list[k]; let el=cardEls.get(p.id); if(!el){ el=buildCard(p, k < 16); cardEls.set(p.id,el);} if(k < cols){ const im = el.querySelector('.thumb > img'); if(im) im.fetchPriority = 'high'; } frag.appendChild(el); }   // the first row is what people see first
   grid.appendChild(frag); shown = end; updateMore(); fillHoles();
 }
 /* Subreddit dropdown: rebuilt whenever the list changes (it used to be built once, before any posts existed). Subreddits with fewer than 3 posts are left out, except the one currently chosen. */
@@ -3750,7 +3800,7 @@ function syncPlay(t){
 }
 const playIO = new IntersectionObserver(es=>{
   for(const e of es){ e.target._inView = e.isIntersecting; e.isIntersecting ? viewSet.add(e.target) : viewSet.delete(e.target); if(!auto.focus || auto.all) syncPlay(e.target); }
-  if(auto.focus){ pickFocus(); if(!auto.all) return; }
+  if(auto.focus){ schedFocus(); if(!auto.all) return; }
 },{threshold:0.5});
 /* Touch screens: play the one clip whose centre is closest to the middle of the visible area (below the filter bar). */
 let pfRaf = 0, pinned = null, pinY = 0;
@@ -3773,7 +3823,7 @@ function pickFocus(){
   if(pinned){ if(!pinned.isConnected || (()=>{ const r = pinned.getBoundingClientRect(); return Math.min(r.bottom,bottom) - Math.max(r.top,top) <= 0; })() || Math.abs(scrollY-pinY) > 120) pinned = null; else { best = pinned; bd = 0; } }
   // stick with the current tile unless another is clearly more central, so nothing flickers
   if(!pinned && focusCard && best && focusCard!==best){ const fd = score(focusCard); if(fd!==null && bd > fd-40) best = focusCard; }   // (a card the person touched is never overruled by that stickiness)
-  if(best!==focusCard){ if(focusCard){ focusCard.classList.remove('is-focus'); if(document.body.classList.contains('cm-hover')) focusCard.classList.remove('lay-shut'); } focusCard = best; if(best) best.classList.add('is-focus'); }
+  if(best!==focusCard){ if(focusCard){ focusCard.classList.remove('is-focus'); if(document.body.classList.contains('cm-hover')) focusCard.classList.remove('lay-shut'); } focusCard = best; if(best){ ensureLayer(best); best.classList.add('is-focus'); } }
   const t = best ? best.querySelector('.thumb[data-v]') : null;
   if(t!==focused){ const old = focused; focused = t; if(old){ leftSound(old); syncPlay(old); } if(t) syncPlay(t); }
 }
@@ -3782,7 +3832,14 @@ document.addEventListener('click',e=>{
   const c = e.target.closest && e.target.closest('.card'); if(!c || !e.target.closest('.layer,.lhandle,.morebtn,a.thumb')) return;
   pinned = c; pinY = scrollY; cardView.add(c); pickFocus();
 }, true);
-const schedFocus = () => { if(pfRaf) return; pfRaf = requestAnimationFrame(()=>{ pfRaf = 0; pickFocus(); }); };
+/* At most every 120ms while the page moves, plus once when it stops: each pick reads where the cards on screen are, and doing that on every scroll
+   frame forced a layout per frame on phones (Nov 2026 speed pass). */
+let pfLast = 0, pfTail = 0;
+const schedFocus = () => {
+  clearTimeout(pfTail); pfTail = setTimeout(()=>{ if(!pfRaf) pfRaf = requestAnimationFrame(()=>{ pfRaf = 0; pfLast = performance.now(); pickFocus(); }); }, 140);
+  if(pfRaf || performance.now() - pfLast < 120) return;
+  pfRaf = requestAnimationFrame(()=>{ pfRaf = 0; pfLast = performance.now(); pickFocus(); });
+};
 addEventListener('scroll',schedFocus,{passive:true});
 addEventListener('resize',schedFocus);
 $('decktoggle') && $('decktoggle').addEventListener('click',()=>setTimeout(schedFocus,50));
@@ -4000,6 +4057,7 @@ $('nsfwseg').addEventListener('click',e=>{ const b = e.target.closest('.pill'); 
     for(const m of MODES) document.body.classList.toggle('cm-'+m, m===v);
     sel.value = v;
     document.querySelectorAll('.card.lay-open,.card.lay-shut').forEach(c=>{ setLayer(c,false); c.classList.remove('lay-shut'); });
+    if(v==='always' && typeof rewatchLayers==='function') rewatchLayers();
   };
   let v = dflt();
   try{
@@ -4069,7 +4127,7 @@ function paintLayout(){ document.querySelectorAll('#layoutseg .pill').forEach(b=
 document.querySelectorAll('#layoutseg .pill').forEach(b=>b.addEventListener('click',()=>{
   LAYOUT = b.dataset.l; try{ localStorage.setItem('saved-posts-layout', LAYOUT); }catch(e){}
   if(LIB.cur) setListLayout(LIB.cur.id, LAYOUT);
-  paintLayout(); applyTextDefault(); relayoutAll();
+  paintLayout(); applyTextDefault(); relayoutAll(); if(LAYOUT==='list') rewatchLayers();
 }));
 paintLayout(); applyTextDefault();
 /* List columns (desktop). One or two columns read best; the choice is remembered. */
@@ -4903,7 +4961,7 @@ function applyMerged(m, note){
   m.rows.forEach(r=>{ ROWS.push(r); ROWSET.add(r.id); if(r.starred) FAVS.add(r.id); });
   m.tombs.forEach((x,id)=>TOMBS.set(id,x));
   if(changed && LIB.cur && LIB.cur.cloud) LIB.cur.needFull = true;   // the account has not seen these changes yet
-  if(changed && MODE==='csv') startCsvMode(); else if(changed){ syncSaveButtons(); }
+  if(changed && MODE==='csv') reloadCsvPosts(); else if(changed){ syncSaveButtons(); }   // keep the person's sort, shuffle, filters and scroll
   if(changed && note) csvStatus(note);
   return changed;
 }
@@ -5253,6 +5311,22 @@ function setSourceUI(){
   $('csvTools').hidden = MODE!=='csv'; $('subForm').hidden = MODE!=='sub';
   setBrand(); updateMore();
 }
+/* A sync, an Undo or a restore changed which posts are in the list: bring POSTS in line with ROWS in place. Unlike startCsvMode this keeps the
+   view as it is (sort, the shuffle's seed, filters, search, scroll): a background account sync used to re-open the list every time it pulled in a
+   change, which put a shuffled feed back on Newest posts, so the same posts kept coming back to the top. */
+function reloadCsvPosts(){
+  const old = new Map(POSTS.map(p=>[p.id,p])), y = scrollY, had = shown;
+  POSTS.length = 0;
+  ROWS.forEach((r,i)=>{ const o = old.get(r.id); if(o && o.perma===r.perma){ o.i = i; POSTS.push(o); } else POSTS.push(makePost(i,r.id,r.perma)); });
+  for(const id of old.keys()) if(!ROWSET.has(id)){ const el = cardEls.get(id); if(el) el.remove(); cardEls.delete(id); playing.delete(id); }
+  refresh.quiet = true; try{ refresh(); }finally{ refresh.quiet = false; }
+  while(shown < Math.min(had, list.length)) renderMore();   // a rebuilt feed comes back as long as it was, so the page does not jump
+  if(Math.abs(scrollY - y) > 1) window.scrollTo({top:y, behavior:'instant'});
+  syncSaveButtons(); updateFavCount();
+  const fresh = POSTS.filter(p=>!old.has(p.id));
+  if(fresh.some(p=>META[p.id])) onMeta(fresh.filter(p=>META[p.id]));
+  if(fresh.some(p=>!META[p.id])) loadAll();
+}
 function startCsvMode(){
   MODE = 'csv'; resetView(); FEED.gen++;
   for(const id in META) if(!ROWSET.has(id)) delete META[id];   // drop feed previews so they never reach the cache
@@ -5314,7 +5388,7 @@ async function restoreRows(keeps){
     TOMBS.delete(k.id); ROWSET.add(k.id); if(k.starred) FAVS.add(k.id); markDirty(k.id);
   });
   await commit();
-  if(MODE==='csv') startCsvMode(); else syncSaveButtons();
+  if(MODE==='csv') reloadCsvPosts(); else syncSaveButtons();
   toast('Restored '+keeps.length+(keeps.length===1?' post':' posts'));
 }
 async function toggleSave(p){

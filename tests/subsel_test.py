@@ -26,6 +26,7 @@ with sync_playwright() as p:
     check('clearing returns to All subreddits', ev("document.getElementById('subsel').value") == '')
     # clicking a subreddit name on a card filters, says so, and offers a way back
     ev("state.hideBroken=false; state.sub=''; refresh();"); pg.wait_for_timeout(200)
+    ev("ensureLayer(document.querySelector('.card'))")   # trays are built on hover / focus / touch since the Nov 2026 speed pass
     check('card subreddit button explains itself', 'Show only r/' in (ev("document.querySelector('.card .meta .sub').title") or ''))
     pg.hover('.card .thumb', position={'x': 6, 'y': 6}); pg.wait_for_timeout(500); pg.click('.card .meta .sub'); pg.wait_for_timeout(300)
     sub = ev("state.sub")
