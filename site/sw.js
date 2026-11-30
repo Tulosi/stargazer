@@ -10,7 +10,20 @@ const SHELL = ['./', 'index.html', 'config.js', 'manifest.webmanifest',
 const BASE = new URL('./', self.location).href;
 const OWN = new Set(SHELL.map(p => new URL(p, BASE).href));
 
+/* Everything that is not this site's own files skips the service worker entirely (Static Routing API, where the browser has it). Without this every
+   picture, clip and Range request for a clip (each scrub asks for a new range) was first handed to this worker, which had to be woken up just to
+   say "not mine", and that delay showed as slow clips and slow scrubbing. Browsers without it fall back to the fetch handler below. */
+function bypass(e){
+  try{
+    if(!e.addRoutes || typeof URLPattern === 'undefined') return Promise.resolve();
+    const own = new URLPattern({protocol: self.location.protocol.replace(':',''), hostname: self.location.hostname, port: self.location.port});
+    const rules = [{not: {urlPattern: own}}, {requestDestination: 'video'}, {requestDestination: 'audio'}];
+    // one call per rule: a browser that does not know one kind of condition refuses only that rule
+    return Promise.all(rules.map(c => { try{ return Promise.resolve(e.addRoutes({condition: c, source: 'network'})).catch(() => {}); }catch(err){ return null; } }));
+  }catch(err){ return Promise.resolve(); }
+}
 self.addEventListener('install', e => {
+  e.waitUntil(bypass(e));
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(p => new Request(p, {cache: 'reload'})))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
@@ -18,7 +31,7 @@ self.addEventListener('activate', e => {
 });
 self.addEventListener('fetch', e => {
   const r = e.request;
-  if(r.method !== 'GET') return;
+  if(r.method !== 'GET' || r.headers.has('range')) return;   // media Range requests always go straight to the network
   const u = new URL(r.url); u.search = ''; u.hash = '';
   const nav = r.mode === 'navigate' && u.href.startsWith(BASE) && (u.href === BASE || u.href === BASE + 'index.html');
   if(!nav && !OWN.has(u.href)) return;          // not ours: the browser handles it as if there were no service worker

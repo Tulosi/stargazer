@@ -1525,6 +1525,7 @@ const farIO = new IntersectionObserver(es=>{
   for(const e of es){
     const c = e.target;
     if(e.isIntersecting){
+      if(c._refill && !playing.has(c._p && c._p.id)){ c._refill = false; c._far = false; fillCard(c, c._p); continue; }   // a background RedGifs answer came in while it was away
       if(!c._far) continue; c._far = false;
       for(const m of c.querySelectorAll('.thumb [data-far]')){ m.setAttribute('src', m.dataset.far); delete m.dataset.far; }
     } else if(!c._far){
@@ -2220,7 +2221,13 @@ function rgApply(p,res){
   if(res.gone) m.rgGone = 1;
   else { m.v = res.v; if(res.ha!==undefined){ m.rgDone = 1; } if(res.ha!==undefined) m.ha = res.ha ? 1 : 0; if(res.vh && res.vh!==res.v) m.vh = res.vh; if(!m.th && res.th) m.th = res.th; if(res.w && res.h){ m.w = res.w; m.h = res.h; } if(res.d) m.d = res.d; }
   clearTimeout(rgSave); rgSave = setTimeout(saveCache,1500);
-  const el = cardEls.get(p.id); if(el) fillCard(el,p);
+  const el = cardEls.get(p.id);
+  if(el){
+    /* A card that is far from the screen, or playing, is not rebuilt now (the background sweep answers for hundreds of posts, and rebuilding a playing
+       tile restarted its clip and its picture): it is rebuilt when it comes back near the screen (farIO) instead. */
+    if(rgApply.quiet && (el._far || !el.isConnected || playing.has(p.id))) el._refill = true;
+    else fillCard(el,p);
+  }
   if(res.gone){ updateDeadCount(); if(state.hideBroken && typeof metaRefresh==='function') metaRefresh(); }   // Hide broken media takes it out of the feed now
 }
 function updateAdvRg(){
@@ -2249,13 +2256,32 @@ async function rgRun(p){
   }
   if(res) rgApply(p,res);
 }
-const rgBusy = new Set(), rgQueue = []; let rgRunning = false, rgFails = 0;
+const rgBusy = new Set(), rgQueue = [], rgLater = []; let rgRunning = false, rgFails = 0;   // rgLater: the background sweep, only asked for when nothing on screen is waiting
 const RGP = new Map();   // RedGifs lookups in flight for one post (a tap's early start and full screen share one)
 function rgRunOnce(p){ if(!RGP.has(p.id)){ const pr = rgRun(p).catch(()=>{}).finally(()=>RGP.delete(p.id)); RGP.set(p.id, pr); } return RGP.get(p.id); }
+let rgNudge = null;   // cuts the sweep's pause short when a card on screen or full screen asks for a lookup
 async function rgPump(){
-  if(rgRunning) return; rgRunning = true;
+  if(rgRunning){ if(rgQueue.length && rgNudge) rgNudge(); return; } rgRunning = true;
   try{
-    while(rgQueue.length){
+    while(rgQueue.length || rgLater.length){
+      if(!rgQueue.length){
+        /* Background sweep: one small batch at a time, slowly, and only while no card on screen or full screen is waiting. A refusal ends the sweep
+           without pausing the lookups people are waiting for (the sweep used to share the queue, so a long list held every on-screen clip back for
+           minutes and its refusals paused RedGifs for everyone). */
+        if(rgBlockedUntil > Date.now()){ rgLater.length = 0; break; }
+        const batch = [];
+        while(rgLater.length && batch.length < 25){ const p = rgLater.shift(), m = metaOf(p); if(m && !m.rgDone && !m.rgGone && !rgBusy.has(p.id) && rgNeeds(p)){ rgBusy.add(p.id); batch.push(p); } }
+        if(!batch.length) continue;
+        const need = [...new Set(batch.map(rgSlug).filter(sl=>sl && !RGC[sl]))];
+        if(need.length){
+          try{ const got = await rgFetchMany(need); for(const sl in got) RGC[sl] = Object.assign({t:Date.now()}, got[sl]); saveRG(); }
+          catch(e){ batch.forEach(p=>rgBusy.delete(p.id)); rgLater.length = 0; continue; }
+        }
+        rgApply.quiet = true;
+        try{ for(const p of batch){ const res = RGC[rgSlug(p)]; if(res) rgApply(p,res); else rgBusy.delete(p.id); } } finally { rgApply.quiet = false; }
+        await new Promise(r=>{ rgNudge = r; setTimeout(r, 4000); }); rgNudge = null;
+        continue;
+      }
       if(rgBlockedUntil > Date.now()){
         // paused after a refusal: give the waiting clips the file named in Reddit's embed data now, rather than after the pause
         for(const p of rgQueue){ const res = RGC[rgSlug(p)] || rgGuess(metaOf(p) || {}); if(res && !(metaOf(p)||{}).rgDone) rgApply(p,res); }
@@ -2296,14 +2322,15 @@ const rgIO = new IntersectionObserver(es=>{
 },{rootMargin:'400px'});
 function rgWatch(el,p){ if(rgNeeds(p)) rgIO.observe(el); else rgIO.unobserve(el); }
 /* Deleted RedGifs clips are found before anyone scrolls or swipes to them (Nov 2026): once the list's previews are in, every RedGifs post RedGifs has
-   not answered for yet is looked up in the background (feed order, 25 per request through rgPump's pacing; the answers are cached in RGC for later
-   visits), so a deleted one is marked broken and leaves the feed instead of showing RedGifs' "deleted" player. Full screen also looks a few posts
+   not answered for yet is looked up in the background (feed order, 25 per request, one request every 4s, starting 8s in, and only while nothing on
+   screen is waiting: rgLater in rgPump; the answers are cached in RGC for later visits), so a deleted one is marked broken and leaves the feed instead of showing RedGifs' "deleted" player. Full screen also looks a few posts
    ahead in the direction of travel first (rgAhead). */
 function rgSweep(){
   if(MODE!=='csv') return;
   let n = 0;
-  for(const p of list){ const m = metaOf(p); if(m && !m.rgDone && !m.rgGone && rgNeeds(p) && !rgBusy.has(p.id)){ rgBusy.add(p.id); rgQueue.push(p); n++; } }
-  if(n) rgPump();
+  rgLater.length = 0;
+  for(const p of list){ const m = metaOf(p); if(m && !m.rgDone && !m.rgGone && rgNeeds(p) && !rgBusy.has(p.id)){ rgLater.push(p); n++; } }
+  if(n) setTimeout(rgPump, 8000);   // after the first screen's thumbnails and clips have had the network to themselves
 }
 function rgAhead(p, d){
   let i = list.indexOf(p); if(i < 0) return;
@@ -2544,7 +2571,18 @@ async function openViewer(p, opts){
   const mkImg = url => { const im = new Image(); im.referrerPolicy = 'no-referrer'; im.alt = titleOf(p); im.src = url; return im; };
   if(!opts.keep){ VIEW.opener = document.activeElement; VIEW.first = p; VIEW.dir = 0; VIEW.hush = false; }   // a new full-screen session shows the overlay on its first post; moving on (keep) leaves VIEW.hush as viewerPost set it
   try{ rgAhead(p, VIEW.dir); }catch(e){}   // look the next RedGifs posts up now, so a deleted one is known (and skipped) before the swipe reaches it
-  setTimeout(()=>{ if(tok===VIEW.token && !VIEW.root.hidden) try{ warmNext(p, VIEW.dir || 1); }catch(e){} }, 600);   // after this post has had its head start
+  /* The next post is fetched ahead only once this one has what it needs: a clip on screen first buffers enough to play through (warming the next clip
+     at once took bandwidth from the clip being watched, so it started and scrubbed slowly). */
+  { let tries = 0;
+    const go = () => { if(tok===VIEW.token && !VIEW.root.hidden) try{ warmNext(p, VIEW.dir || 1); }catch(e){} };
+    const check = () => {
+      if(tok!==VIEW.token || VIEW.root.hidden) return;
+      const cv = VIEW.stage.querySelector('video');
+      if(cv){ if(cv.readyState >= 4) go(); else cv.addEventListener('canplaythrough', go, {once:true}); return; }
+      if(/^(gif|video)$/.test(mediaOf(p)) && !VIEW.stage.querySelector('iframe, .vgone, img') && ++tries < 12){ setTimeout(check, 400); return; }   // its clip is still being looked up
+      go();
+    };
+    setTimeout(check, 600); }
   VIEW.cur = p; VIEW.idx = list.indexOf(p); updatePostNav(); paintChrome(p); loadViewFill(p);
   VIEW.stage.replaceChildren(); VIEW.root.querySelectorAll('.vctl').forEach(n=>n.remove()); VIEW.root.classList.remove('vplaying'); VIEW.root.classList.toggle('vidle', !!VIEW.hush);   // a hushed session keeps the overlay down on the new post
   VIEW.root.hidden = false; document.body.classList.add('viewing');
@@ -2731,6 +2769,8 @@ function sideCap(){
   }
   const on = side >= 300; R.classList.toggle('vside', on); if(on) R.style.setProperty('--vside', Math.round(side)+'px');
 }
+/* Scrubbing or a stall on the clip being watched stops the next post's fetch ahead, so the clip on screen gets the whole connection. */
+['seeking','waiting'].forEach(ev=>VIEW.stage.addEventListener(ev, e=>{ if(e.target.tagName==='VIDEO' && VIEW.warm){ VIEW.warm.removeAttribute('src'); try{ VIEW.warm.load(); }catch(x){} VIEW.warm = null; } }, true));
 VIEW.stage.addEventListener('load', sideCap, true); VIEW.stage.addEventListener('loadedmetadata', sideCap, true);
 addEventListener('resize', ()=>{ if(!VIEW.root.hidden) sideCap(); });
 ['pointermove','pointerdown'].forEach(ev=>VIEW.root.addEventListener(ev,e=>{

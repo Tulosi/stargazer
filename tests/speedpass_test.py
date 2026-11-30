@@ -42,7 +42,9 @@ with sync_playwright() as p:
     check('and the page did not jump back to the top', abs(ev("scrollY") - y) < 5)
     # 2. deleted RedGifs clips are found in the background and leave the feed
     ev("""()=>{ ['aliveclip','deadclipone','deadcliptwo','otherclip'].forEach((sl,k)=>{ const p = POSTS[10+k*5], m = META[p.id]; m.m='gif'; m.u='https://www.redgifs.com/watch/'+sl; m.th='https://media.redgifs.com/'+sl+'-poster.jpg'; delete m.rgDone; delete m.rgGone; p._rg = sl; }); state.sort='saved'; refresh(); }""")
-    ASKED.clear(); ev("rgDirectOff = 0; rgBlockedUntil = 0; rgSweep()"); pg.wait_for_timeout(3000)
+    ASKED.clear(); ev("rgDirectOff = 0; rgBlockedUntil = 0; rgSweep()"); pg.wait_for_timeout(1500)
+    check('the sweep waits in its own low-priority list, never in front of on-screen lookups', ev("rgQueue.length === 0 && rgLater.length >= 4") and not ASKED)
+    pg.wait_for_timeout(9000)
     check('the background sweep asked RedGifs about every unchecked clip, in one go', {'aliveclip', 'deadclipone', 'deadcliptwo', 'otherclip'} <= set(ASKED))
     gone = ev("['deadclipone','deadcliptwo','aliveclip'].map(sl=>{ const p = POSTS.find(q=>(META[q.id]||{}).u==='https://www.redgifs.com/watch/'+sl); return !!(p && (META[p.id]||{}).rgGone); })")
     check('deleted clips are marked broken, live ones are not', gone == [True, True, False])
