@@ -49,8 +49,15 @@ with sync_playwright() as p:
     check('the card keeps the light SD file for a silent clip', ev("META.quiet1.v")=='https://media.redgifs.com/quietone-mobile.mp4' and ev("META.quiet1.vh")=='https://media.redgifs.com/quietone.mp4')
     open_ = lambda id: (ev("openViewer(POSTS.find(x=>x.id==='%s'))" % id), pg.wait_for_timeout(1500))
     vsrc = lambda: ev("(document.querySelector('#viewer video')||{}).currentSrc||''")
+    def hd_soon(test, wait=9000):   # since audit 3 (phase 2) full screen starts on the small file and moves to HD at its first loop
+        t = 0
+        while t < wait:
+            if test(vsrc()): return True
+            pg.wait_for_timeout(300); t += 300
+        return False
     open_('quiet1')
-    check('full screen opens a RedGifs clip on its HD file', vsrc()=='https://media.redgifs.com/quietone.mp4')
+    first = vsrc()
+    check('full screen opens a RedGifs clip on its small file, then plays the HD file from its next loop', first.endswith('quietone-mobile.mp4') and hd_soon(lambda u: u=='https://media.redgifs.com/quietone.mp4'))
     # Fit / Fill
     fill = lambda: ev("getComputedStyle(document.querySelector('#viewer .vstage video')).objectFit")
     check('the Fill screen button shows on a clip, and the clip starts fitted', ev("getComputedStyle(document.querySelector('#viewer .vfill')).display")!='none' and fill()=='contain' and ev("document.querySelector('#viewer .vfill').getAttribute('aria-label')")=='Fill screen')
@@ -68,17 +75,22 @@ with sync_playwright() as p:
     check('the close and Fit / Fill buttons are dark glass, not a faint white tint', lum['a'] >= 0.5 and max(lum['rgb']) < 60)
     check('a filled post lights the Fit / Fill button solid', ev("getComputedStyle(document.querySelector('#viewer .vfill')).backgroundColor").startswith('rgba(255, 255, 255, 0.9'))
     open_('mobil1')
-    check('a known SD RedGifs file is swapped for its HD name in full screen', vsrc()=='https://media.redgifs.com/MobileOne.mp4')
+    check('a known SD RedGifs file is swapped for its HD name in full screen', hd_soon(lambda u: u=='https://media.redgifs.com/MobileOne.mp4'))
     open_('nohd11')
-    check('when the HD file is missing, full screen falls back to the SD file', vsrc()=='https://media.redgifs.com/Nohd-mobile.mp4' and any('Nohd.mp4' in h for h in HITS))
+    tried = False
+    for _ in range(30):   # full screen plays the small file first and tries HD in the background once it can play through
+        if any('Nohd.mp4' in h for h in HITS): tried = True; break
+        pg.wait_for_timeout(300)
+    pg.wait_for_timeout(600)
+    check('when the HD file is missing, full screen keeps playing the SD file', vsrc()=='https://media.redgifs.com/Nohd-mobile.mp4' and tried)
     # RedGifs signs its file addresses for one visitor and they run out: an old address must not leave full screen on RedGifs' own (SD) player
     ev(seed('stale1', {'u': 'https://www.redgifs.com/watch/staleone', 'v': 'https://media.redgifs.com/Staleone-mobile.mp4?expires=%d&signature=old' % PAST, 'vh': 'https://media.redgifs.com/Staleone.mp4?expires=%d&signature=old' % PAST, 'rgDone': 1, 'ha': 0}))
     ev(seed('badsg1', {'u': 'https://www.redgifs.com/watch/badsig', 'v': 'https://media.redgifs.com/Badsig-mobile.mp4?expires=%d&signature=old' % FUTURE, 'vh': 'https://media.redgifs.com/Badsig.mp4?expires=%d&signature=old' % FUTURE, 'rgDone': 1, 'ha': 0}))
     ev('startCsvMode()'); pg.wait_for_timeout(1500)
     open_('stale1')
-    check('a run-out RedGifs address is looked up again and full screen plays the fresh HD file', 'staleone' in LOOKUPS and vsrc().startswith('https://media.redgifs.com/Staleone.mp4?') and 'signature=new' in vsrc() and not ev("!!document.querySelector('#viewer iframe')"))
+    check('a run-out RedGifs address is looked up again and full screen plays the fresh HD file', 'staleone' in LOOKUPS and hd_soon(lambda u: u.startswith('https://media.redgifs.com/Staleone.mp4?') and 'signature=new' in u) and not ev("!!document.querySelector('#viewer iframe')"))
     open_('badsg1'); pg.wait_for_timeout(1500)
-    check('when every kept address is refused, full screen looks the clip up once more and plays it in HD in our own player', 'badsig' in LOOKUPS and vsrc().startswith('https://media.redgifs.com/Badsig.mp4?') and 'signature=new' in vsrc() and not ev("!!document.querySelector('#viewer iframe')") and not ev("!!META.badsg1.rgGone"))
+    check('when every kept address is refused, full screen looks the clip up once more and plays it in HD in our own player', 'badsig' in LOOKUPS and hd_soon(lambda u: u.startswith('https://media.redgifs.com/Badsig.mp4?') and 'signature=new' in u) and not ev("!!document.querySelector('#viewer iframe')") and not ev("!!META.badsg1.rgGone"))
     check('a signed SD address is not turned into a made-up HD one', ev("rgHd('https://media.redgifs.com/A-mobile.mp4?expires=1&signature=x')") == '' and ev("rgHd('https://media.redgifs.com/A-mobile.mp4')") == 'https://media.redgifs.com/A.mp4')
     open_('pic111'); ev("document.querySelector('#viewer .vfill').click()"); pg.wait_for_timeout(200)
     check('pictures fill the screen too', ev("(()=>{ const i=document.querySelector('#viewer .vstage img'); return !!i && getComputedStyle(i).objectFit==='cover'; })()"))

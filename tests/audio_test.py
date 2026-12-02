@@ -75,7 +75,7 @@ with sync_playwright() as p:
     check('full screen open: the card behind it is silenced', ev("(()=>{ const v=window._cv; return !!v && (v.muted===true || v.paused); })()"))
     ev("(()=>{ closeViewer(); const t=document.querySelector('article.card[data-id=\"loud11\"] .thumb'); t._soundOn=false; AUDIO.muted=true; applyAudio(); })()"); pg.wait_for_timeout(200)
     pg.dispatch_event('article.card[data-id="loud11"] button.fs', 'click'); pg.wait_for_timeout(1500)
-    check('full screen: video opens muted', ev("(()=>{ const v=document.querySelector('#viewer video'); return !!v && v.muted===true && /loudone\\.mp4/.test(v.src); })()"))
+    check('full screen: video opens muted', ev("(()=>{ const v=document.querySelector('#viewer video'); return !!v && v.muted===true && /loudone(-mobile)?\\.mp4/.test(v.src); })()"))
     check('full screen: global mute untouched', ev('AUDIO.muted') is True)
     check('full screen: our own player bar with a speaker (no browser controls)', ev("(()=>{ const c=document.querySelector('#viewer .vctl'); return !!c && c.classList.contains('has-sound') && !document.querySelector('#viewer video').controls; })()"))
     check('slider shows 0 while muted', ev("document.querySelector('#viewer .vctl .volr').value==='0'"))

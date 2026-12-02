@@ -1509,6 +1509,7 @@ function fullResCandidates(p, resolved){
   const direct = m.u && /\.(jpe?g|png|webp|gif)(\?|$)/i.test(m.u) ? m.u : '';
   const h = healthOf(p), trusted = !!(resolved && h && h.k!=='orig');   // the link checker already found the original dead or replaced: its working copy goes first
   if(trusted) add(resolved);
+  if(m.pm && !/\.gif(\?|$)/i.test(direct||'')) add(m.pm);   // a screen-sized copy (about 1080px) first; the original (often several MB) comes on zoom, or at once on big screens (upgradeImg)
   if(!(h && h.k!=='orig')) add(direct);
   add(imgurPic(m.u));
   for(const u of [m.pv, m.th]){ const pr = /^https?:\/\/(?:external-)?preview\.redd\.it\/([^\/?#]+)/i.exec(u||''); if(pr && !/^external/.test(u.split('/')[2])) add('https://i.redd.it/'+pr[1]); }
@@ -1574,7 +1575,7 @@ function buildCard(p, eager){
   return el;
 }
 /* ---------- thumbnail loading: near the viewport only, a few at a time, with a back-off when an image host pushes back ---------- */
-const IF_KEY = 'saved-posts-imgfail-v2', IF_TTL = 12*3600*1000;   // v2: earlier failures recorded during throttling are discarded
+const IF_KEY = 'saved-posts-imgfail-v2', IF_TTL = 3*24*3600*1000;   // 3 days (was 12h): a post whose every picture failed while others loaded is not walked through its slow archive copies again every visit   // v2: earlier failures recorded during throttling are discarded
 try{ localStorage.removeItem('saved-posts-imgfail-v1'); }catch(e){}
 const IMGFAIL = {};
 try{ const o = JSON.parse(localStorage.getItem(IF_KEY)||'{}'), now = Date.now(); for(const k in o) if(now-o[k] < IF_TTL) IMGFAIL[k] = o[k]; }catch(e){}
@@ -1716,7 +1717,7 @@ function seenAdd(u){
   clearTimeout(seenT); seenT = setTimeout(()=>{ try{ localStorage.setItem('saved-posts-seenimg', JSON.stringify([...SEEN])); }catch(e){} }, 1500);
 }
 const isArchiveUrl = u => /^https?:\/\/web\.archive\.org\//.test(u);
-const imgIO = new IntersectionObserver(es=>{ for(const e of es){ if(e.isIntersecting){ imgIO.unobserve(e.target); startImg(e.target); } } },{rootMargin:'400px 0px'});
+const imgIO = new IntersectionObserver(es=>{ for(const e of es){ if(e.isIntersecting){ imgIO.unobserve(e.target); startImg(e.target); } } },{rootMargin:'150% 0px'});   // a screen and a half ahead: a dead post is found (and Hide broken media takes it out) before the scroll reaches it
 function startImg(img, attempt){
   const p = img._p, el = img._el, all = img._cands || [];
   if(img.tagName==='VIDEO'){ imgSlot(done=>startStill(img, done), img); return; }
@@ -1846,14 +1847,18 @@ function fillCard(el,p){
   const href = openHref(p), note = noteFor(p);
   const cands = dead ? [] : imgCandidates(p), thumb = cands[0];
   const removed = media==='removed' || (m && m.rec);
-  const vs = dead ? [] : playSources(m), v0 = vs[0] || '';
+  let vs = dead ? [] : playSources(m);
+  /* a RedGifs clip plays its small file on the tile; the bigger file it would otherwise play waits in data-hd for sound (audit 3, phase 2) */
+  let hd = '';
+  if(vs[0] && /redgifs\.com\//i.test(vs[0]) && !/^(yt|rg):/.test(vs[0])){ const sd = rgSmall(m); if(sd && sd!==vs[0]){ hd = vs[0]; vs = [sd, ...vs.filter(u=>u!==sd)]; } }
+  const v0 = vs[0] || '';
   const gl = m && m.gl && m.gl.length > 1 ? m.gl : null;
   const stats = m && !m.miss ? ((m.s||0) > 1 ? '<span>'+fmt(m.s)+' pts</span>' : '')+((m.n||0) > 0 ? '<a class="cm" href="'+esc(p.link)+'" target="_blank" rel="noopener noreferrer" title="Open the comments on Reddit">'+fmt(m.n)+(m.n===1?' comment':' comments')+'</a>' : '') : '';
   const lq = !dead && m && m.lq && thumb && m.lq !== thumb && /^https:/.test(thumb) && !SEEN.has(imgKey(thumb)) ? m.lq : '';   // a picture seen before shows at once from the cache; no blur needed
   const ph = '<div class="ph'+(!m && !dead ? ' pending' : '')+'">'+(lq ? '<img class="lq" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" src="'+esc(lq)+'">' : '')+'<span>r/'+esc(p.sub)+(dead?'<br><small>media unavailable</small>':'')+'</span></div>';
   el._p = p; el._gi = 0; el.classList.toggle('is-dead', dead); el.classList.toggle('is-text', media==='text'); el.classList.toggle('is-star', FAVS.has(p.id));
   el.innerHTML =
-    '<a class="thumb'+(nsfw?' nsfw':'')+'" data-open'+(v0 ? ' data-v="'+esc(v0)+'"'+(vs.length>1 ? ' data-vc="'+esc(vs.slice(1,12).join('|'))+'"' : '') : '')+(m && m.ab ? ' data-ab="'+esc(m.ab)+'"' : '')+(m && m.ha!==undefined ? ' data-ha="'+(m.ha?1:0)+'"' : '')+' href="'+esc(href)+'" target="_blank" rel="noopener noreferrer" aria-label="Open: '+esc(titleOf(p)||'Post in r/'+p.sub)+'">'
+    '<a class="thumb'+(nsfw?' nsfw':'')+'" data-open'+(v0 ? ' data-v="'+esc(v0)+'"'+(vs.length>1 ? ' data-vc="'+esc(vs.slice(1,12).join('|'))+'"' : '') : '')+(m && m.ab ? ' data-ab="'+esc(m.ab)+'"' : '')+(m && m.ha!==undefined ? ' data-ha="'+(m.ha?1:0)+'"' : '')+(hd && m && m.ha ? ' data-hd="'+esc(hd)+'"' : '')+' href="'+esc(href)+'" target="_blank" rel="noopener noreferrer" aria-label="Open: '+esc(titleOf(p)||'Post in r/'+p.sub)+'">'
     + (thumb ? ph + '<img referrerpolicy="no-referrer" decoding="async" alt="">' : (v0 && !/^(yt|rg):/.test(v0) ? ph + '<video class="still" muted playsinline preload="none"></video>' : ph))
     + '<span class="badges"><span class="badge media'+(v0 ? ' playable' : '')+'">'+esc(MEDIA_LABEL[media]||media)+(gl ? ' 1/'+gl.length : '')+'</span>'
     + (nsfw ? '<span class="badge tag">NSFW</span>' : '') + '</span>'
@@ -2171,7 +2176,7 @@ async function rgFetch(slug){ const o = await rgFetchMany([slug]); return o[slug
 function rgShape(g){
   g = g || {}; const u = g.urls || {};
   const ha = !!g.hasAudio, v = ha ? (u.hd || u.sd) : (u.sd || u.hd); if(!v) return {gone:1};
-  return {v, vh:u.hd||v, ha, th:u.poster||u.thumbnail||'', w:g.width||0, h:g.height||0, d:g.duration>0 ? Math.round(g.duration*10)/10 : 0};
+  return {v, vh:u.hd||v, vs:u.sd||'', ha, th:u.poster||u.thumbnail||'', w:g.width||0, h:g.height||0, d:g.duration>0 ? Math.round(g.duration*10)/10 : 0};
 }
 /* Many clips are looked up in one request (the API takes a list of ids), which keeps the number of calls low enough that RedGifs doesn't start refusing them. */
 async function rgDirectMany(slugs, retry){
@@ -2223,6 +2228,10 @@ async function rgFetchMany(slugs){
 /* If the API can't be reached from the browser, fall back to the file names Reddit's own embed data reveals. */
 /* RedGifs names a clip's files NAME.mp4 (HD, the one with sound) and NAME-mobile.mp4 (SD). Full screen asks for the HD file first. */
 const rgHd = u => /^https?:\/\/(?:media|thumbs\d*)\.redgifs\.com\/[A-Za-z0-9]+-mobile\.mp4(?:#|$)/i.test(u||'') ? u.replace(/-mobile\.mp4/i,'.mp4') : '';
+/* RedGifs' small (SD) file for a clip: the one RedGifs gave (m.vs), or NAME-mobile.mp4 beside an unsigned NAME.mp4. Tiles always play it (they are
+   muted, and the HD file is several times bigger), and full screen starts on it (audit 3, phase 2). A signed address is never renamed. */
+const rgSd = u => /^https?:\/\/(?:media|thumbs\d*)\.redgifs\.com\/[A-Za-z0-9]+\.mp4(?:#|$)/i.test(u||'') ? u.replace(/\.mp4/i,'-mobile.mp4') : '';
+const rgSmall = m => !m ? '' : (m.vs && !rgStale(m.vs) ? m.vs : (rgSd(m.v) || rgSd(m.vh) || (m.g ? 'https://media.redgifs.com/'+m.g+'-mobile.mp4' : '')));
 const rgHdList = m => m ? [m.vh, rgHd(m.v), m.g ? 'https://media.redgifs.com/'+m.g+'.mp4' : ''] : [];
 const rgGuess = m => m.g ? {v:'https://media.redgifs.com/'+m.g+'.mp4', th:'', w:0, h:0} : null;   // the full file is the one that carries sound; the -mobile one is silent
 /* Reddit's own copy of a RedGifs clip is a silent preview, so a RedGifs post is always looked up on RedGifs (once) to get the real file with its sound. */
@@ -2242,7 +2251,7 @@ const rgNeeds = p => { const m = metaOf(p); return !!(m && (!m.rgDone || rgStale
 function rgApply(p,res){
   const m = metaOf(p); if(!m) return;
   if(res.gone) m.rgGone = 1;
-  else { m.v = res.v; if(res.ha!==undefined){ m.rgDone = 1; } if(res.ha!==undefined) m.ha = res.ha ? 1 : 0; if(res.vh && res.vh!==res.v) m.vh = res.vh; if(!m.th && res.th) m.th = res.th; if(res.w && res.h){ m.w = res.w; m.h = res.h; } if(res.d) m.d = res.d; }
+  else { m.v = res.v; if(res.ha!==undefined){ m.rgDone = 1; } if(res.ha!==undefined) m.ha = res.ha ? 1 : 0; if(res.vh && res.vh!==res.v) m.vh = res.vh; if(res.vs) m.vs = res.vs; if(!m.th && res.th) m.th = res.th; if(res.w && res.h){ m.w = res.w; m.h = res.h; } if(res.d) m.d = res.d; }
   clearTimeout(rgSave); rgSave = setTimeout(saveCache,1500);
   const el = cardEls.get(p.id);
   if(el){
@@ -2463,15 +2472,37 @@ function viewerFail(){
 }
 /* While a post shows, the next one in the direction of travel is fetched quietly (its picture, or the start of its clip), so a swipe opens into it
    without the wait (Nov 2026 speed pass). One post ahead only, replaced at every step. */
-function warmNext(p, d){
-  const q = (function(){ let i = list.indexOf(p); if(i < 0) return null; for(let j=i+(d||1); j>=0 && j<list.length; j+=(d||1)) if(viewable(list[j])) return list[j]; return null; })();
-  if(VIEW.warm){ VIEW.warm.removeAttribute('src'); try{ VIEW.warm.load(); }catch(e){} VIEW.warm = null; }
-  if(!q || q===VIEW.warmFor) return; VIEW.warmFor = q;
+/* Fetch ahead in full screen (audit 3, phase 2, building on #17): the next post in the direction of travel is made ready, and on a good connection the
+   one after it too, once the first is ready. Clips are fetched as RedGifs' small file (what full screen now starts on), so getting ahead costs little;
+   #17's rule stays: nothing starts until the clip on screen can play through, and a seek or a stall on it drops what is being fetched ahead.
+   Full screen adopts a clip fetched ahead (openViewer), so a swipe lands on a clip that is already loaded instead of fetching it again. */
+VIEW.warms = [];
+function dropWarms(keep){ VIEW.warms = VIEW.warms.filter(w=>{ if(keep && keep.includes(w.q)) return true; if(w.el){ w.el.removeAttribute('src'); try{ w.el.load(); }catch(e){} } return false; }); }
+const goodNet = () => !saveData() && !(navigator.connection && /2g|3g/.test(navigator.connection.effectiveType||''));
+function warmSrc(q){
   const m = metaOf(q) || {};
-  if(m.yt || (m.gl && m.gl.length > 1)) return;
-  const vids = [m.vh, ...(rgSlug(q) ? rgHdList(m) : []), ...playSources(m)].filter(u=>u && /^https?:/.test(u) && !isGifFile(u) && !rgStale(u) && !isArchiveUrl(u));
-  if(vids[0] && /^(gif|video)$/.test(mediaOf(q))){ const w = document.createElement('video'); w.muted = true; w.preload = 'auto'; w.src = vids[0]; VIEW.warm = w; return; }
-  const im = fullResCandidates(q, '')[0]; if(im){ const i2 = new Image(); i2.referrerPolicy = 'no-referrer'; i2.decoding = 'async'; i2.src = im; }
+  if(m.yt || (m.gl && m.gl.length > 1)) return null;
+  if(/^(gif|video)$/.test(mediaOf(q))){
+    const vids = [rgSlug(q) ? rgSmall(m) : '', rgSlug(q) && /-mobile\.mp4/i.test(m.v||'') ? m.v : '', m.vh, ...(rgSlug(q) ? rgHdList(m) : []), ...playSources(m)].filter(u=>u && /^https?:/.test(u) && !isGifFile(u) && !rgStale(u) && !isArchiveUrl(u));
+    return vids[0] ? {video:vids[0]} : null;
+  }
+  const im = fullResCandidates(q, '')[0]; return im ? {img:im} : null;
+}
+function warmNext(p, d){
+  d = d || 1; const ahead = []; const i = list.indexOf(p); if(i < 0) return;
+  for(let j=i+d; j>=0 && j<list.length && ahead.length < (goodNet() ? 2 : 1); j+=d) if(viewable(list[j])) ahead.push(list[j]);
+  dropWarms(ahead);
+  const start = k => {
+    if(k >= ahead.length || VIEW.root.hidden) return;
+    const q = ahead[k], have = VIEW.warms.find(w=>w.q===q);
+    if(have){ if(have.ready) start(k+1); else have.after = () => start(k+1); return; }
+    const src = warmSrc(q), w = {q, ready:false, after:() => start(k+1)}; VIEW.warms.push(w);
+    const done = () => { if(w.ready) return; w.ready = true; const a = w.after; w.after = null; if(a) a(); };
+    if(src && src.video){ const el = document.createElement('video'); el.muted = true; el.loop = true; el.playsInline = true; el.preload = 'auto'; el.src = src.video; w.el = el; el.addEventListener('canplaythrough', done, {once:true}); el.addEventListener('error', done, {once:true}); }
+    else if(src && src.img){ const im = new Image(); im.referrerPolicy = 'no-referrer'; im.decoding = 'async'; im.onload = im.onerror = done; im.src = src.img; }
+    else done();
+  };
+  start(0);
 }
 function viewerPost(d){
   if(VIEW.root.hidden || !VIEW.cur) return;
@@ -2493,7 +2524,7 @@ const viewerStep = d => { if(VIEW.gal && !VIEW.root.hidden) viewerGallery(VIEW.g
 addEventListener('popstate',()=>{ if(!VIEW.root.hidden){ VIEW.popping = true; try{ closeViewer(); }finally{ VIEW.popping = false; } } });
 function closeViewer(){
   if(VIEW.root.hidden) return;
-  if(VIEW.warm){ VIEW.warm.removeAttribute('src'); try{ VIEW.warm.load(); }catch(e){} VIEW.warm = null; } VIEW.warmFor = null;
+  dropWarms();
   SLIDE.busy = false; stageY(0); VIEW.root.querySelectorAll('.vghost').forEach(g=>g.remove());
   VIEW.token++;
   if(VIEW.gal){
@@ -2647,7 +2678,8 @@ async function openViewer(p, opts){
     if(pr && !tileSrc){ await pr; if(tok!==VIEW.token) return; m = metaOf(p); }
   }
   const hdOk = m && m.vh && !rgStale(m.vh);
-  const vlist = m ? [...(tileSrc && !hdOk ? [tileSrc] : []), ...(m.rgGone || !rgSlug(p) ? [m.vh] : rgHdList(m)), ...playSources(m).filter(u=>!/^(yt|rg):/.test(u)), m.v].filter((u,i,a)=>u && a.indexOf(u)===i && !isGifFile(u)) : [];
+  const sdFirst = !!(m && !m.rgGone && rgSlug(p) && rgSmall(m)) ? rgSmall(m) : '';   // RedGifs: start on the small file, then HD (below)
+  const vlist = m ? [...(tileSrc && !hdOk ? [tileSrc] : []), ...(sdFirst ? [sdFirst] : []), ...(m.rgGone || !rgSlug(p) ? [m.vh] : rgHdList(m)), ...playSources(m).filter(u=>!/^(yt|rg):/.test(u)), m.v].filter((u,i,a)=>u && a.indexOf(u)===i && !isGifFile(u)) : [];
   const rgEmbed = () => {
     /* No clip file to play at all (or every file failed): fall back to RedGifs' own player, which has sound and its own controls. */
     const f = document.createElement('iframe');
@@ -2661,15 +2693,31 @@ async function openViewer(p, opts){
   if(isRg && !vlist.length){ rgEmbed(); return; }   // otherwise a RedGifs clip plays from the file the card uses, in our own player (RedGifs' player would need its own full-screen button)
   const vurl = vlist[0] || (m ? (m.vh || m.v || '') : '');
   if(vurl && !isGifFile(vurl)){
-    const v = document.createElement('video');
-    v.controls = false; v.loop = true; v.playsInline = true; v.preload = 'auto'; v.src = vurl;
+    const wi = VIEW.warms.findIndex(w=>w.el && w.el.getAttribute('src')===vurl && !w.el.error && w.el.readyState >= 1), v = wi >= 0 ? VIEW.warms.splice(wi,1)[0].el : document.createElement('video');   // fetched ahead: adopt it, already loaded
+    v.controls = false; v.loop = true; v.playsInline = true; v.preload = 'auto'; if(v.getAttribute('src')!==vurl) v.src = vurl;
     /* Sound is always off when a clip opens; the speaker button or slider turns it on. */
     v.muted = true; v.volume = AUDIO.vol;
     v.addEventListener('volumechange',()=>{ if(VIEW.root.hidden) return; AUDIO.muted = v.muted; if(v.volume>0 && v.volume!==AUDIO.vol){ AUDIO.vol = v.volume; saveVol(); } applyAudio(); });
     if(thumbSrc) v.poster = thumbSrc;
-    v.addEventListener('loadedmetadata',()=>{ if(opts.t){ try{ v.currentTime = opts.t; }catch(e){} } });
+    let startAt = opts.t;
+    v.addEventListener('loadedmetadata',()=>{ if(startAt){ try{ v.currentTime = startAt; }catch(e){} startAt = 0; } });   // once: a later switch to the HD file keeps its own moment
     let vi = 0;
     let allGone = true;   // every file answered "not found / not a video" (code 4), not a network hiccup (code 2)
+    /* RedGifs: the small file plays first; once it can play through, the HD file buffers quietly and takes over at the next loop, or at once when sound
+       is turned on (the small file has none). Starting on HD made full screen wait for a file several times bigger (audit 3, phase 2). */
+    const hdUrl = sdFirst && vurl===sdFirst ? (vlist.find(u=>u!==sdFirst && /redgifs\.com\//i.test(u) && !/-mobile\.mp4/i.test(u) && !rgStale(u) && !isArchiveUrl(u)) || '') : '';
+    if(hdUrl){
+      let hdw = null, ready = false, lastT = 0, swapped = false;
+      const swap = () => {
+        if(swapped || tok!==VIEW.token) return; swapped = true;
+        const at = v.currentTime, paused = v.paused; vi = vlist.indexOf(hdUrl); v.src = hdUrl;
+        v.addEventListener('loadedmetadata',()=>{ try{ v.currentTime = at; }catch(e){} if(!paused) v.play().catch(()=>{}); },{once:true});
+        if(hdw){ hdw.removeAttribute('src'); try{ hdw.load(); }catch(e){} hdw = null; }
+      };
+      v.addEventListener('canplaythrough',()=>{ if(hdw || swapped || tok!==VIEW.token) return; hdw = document.createElement('video'); hdw.muted = true; hdw.preload = 'auto'; hdw.src = hdUrl; hdw.addEventListener('canplaythrough',()=>{ ready = true; },{once:true}); hdw.addEventListener('error',()=>{ hdw = null; },{once:true}); },{once:true});
+      v.addEventListener('timeupdate',()=>{ if(ready && !swapped && v.currentTime + 0.3 < lastT) swap(); lastT = v.currentTime; });
+      v.addEventListener('volumechange',()=>{ if(!v.muted && !swapped) swap(); });
+    }
     v.addEventListener('error',()=>{ if(!v.error || v.error.code!==4) allGone = false; if(tok===VIEW.token && ++vi < vlist.length){ v.src = vlist[vi]; v.play().catch(()=>{}); return; }
       if(tok===VIEW.token && isRg && !opts.rgFresh){
         /* Every file failed. RedGifs' addresses are signed and run out, so the ones we kept may simply be old: look the clip up again once and
@@ -2732,7 +2780,8 @@ async function openViewer(p, opts){
   if(!urls.length){ if(!thumbSrc) viewerFail(); return; }
   /* Try sources in order; start the next one when one errors, loads as a known "removed" placeholder, or is just slow. The first good one wins. */
   let k = 0, won = false; const probes = [], timers = [];
-  const settle = im => { won = true; timers.forEach(clearTimeout); probes.forEach(x=>{ if(x!==im){ x.onload = x.onerror = null; x.removeAttribute('src'); } }); VIEW.stage.replaceChildren(im); };
+  const settle = im => { won = true; timers.forEach(clearTimeout); probes.forEach(x=>{ if(x!==im){ x.onload = x.onerror = null; x.removeAttribute('src'); } }); VIEW.stage.replaceChildren(im);
+    if(m && m.pm && (im.currentSrc || im.src)===m.pm){ const up = urls.find(u=>u!==m.pm && !isArchiveUrl(u)); if(up){ im._up = up; if(screen.width*(devicePixelRatio||1) > 1300) upgradeImg(im); } } };
   const fail = () => {
     if(won || tok!==VIEW.token) return;
     if(k < urls.length){ next(); return; }
@@ -2793,7 +2842,7 @@ function sideCap(){
   const on = side >= 300; R.classList.toggle('vside', on); if(on) R.style.setProperty('--vside', Math.round(side)+'px');
 }
 /* Scrubbing or a stall on the clip being watched stops the next post's fetch ahead, so the clip on screen gets the whole connection. */
-['seeking','waiting'].forEach(ev=>VIEW.stage.addEventListener(ev, e=>{ if(e.target.tagName==='VIDEO' && VIEW.warm){ VIEW.warm.removeAttribute('src'); try{ VIEW.warm.load(); }catch(x){} VIEW.warm = null; } }, true));
+['seeking','waiting'].forEach(ev=>VIEW.stage.addEventListener(ev, e=>{ if(e.target.tagName==='VIDEO' && VIEW.warms.length) dropWarms(); }, true));
 VIEW.stage.addEventListener('load', sideCap, true); VIEW.stage.addEventListener('loadedmetadata', sideCap, true);
 addEventListener('resize', ()=>{ if(!VIEW.root.hidden) sideCap(); });
 ['pointermove','pointerdown'].forEach(ev=>VIEW.root.addEventListener(ev,e=>{
@@ -2825,8 +2874,11 @@ VIEW.root.querySelector('.vnext').addEventListener('click',e=>{ e.stopPropagatio
 /* Pinch to zoom, drag to pan, double-tap (or double-click) to toggle zoom, mouse wheel to zoom. Swipe between gallery images only while not zoomed. */
 const ZOOM = {s:1, x:0, y:0, pts:new Map(), last:0, lastT:0, multi:false, moved:false};
 const zImg = () => VIEW.stage.querySelector('img');
+/* The original picture replaces the screen-sized copy when it is needed: on zoom, or at once on a big screen. Loaded aside first, so nothing blinks. */
+function upgradeImg(im){ const u = im && im._up; if(!u) return; im._up = null; const big = new Image(); big.referrerPolicy = 'no-referrer'; big.onload = () => { if(im.isConnected && !isGonePic(big)) im.src = u; }; big.src = u; }
 function zApply(){
   const im = zImg(); if(!im) return;
+  if(ZOOM.s > 1.3 && im._up) upgradeImg(im);
   const W = VIEW.stage.clientWidth, H = VIEW.stage.clientHeight, mx = Math.max(0,(im.offsetWidth*ZOOM.s - W)/2), my = Math.max(0,(im.offsetHeight*ZOOM.s - H)/2);
   if(ZOOM.s <= 1.02){ ZOOM.s = 1; ZOOM.x = ZOOM.y = 0; }
   ZOOM.x = Math.max(-mx, Math.min(mx, ZOOM.x)); ZOOM.y = Math.max(-my, Math.min(my, ZOOM.y));
@@ -3464,7 +3516,7 @@ function clearPlayUI(t){
   cancelAnimationFrame(t._raf);
   if(t._ytMsg){ removeEventListener('message',t._ytMsg); t._ytMsg = null; }
   if(t._aud){ t._aud.pause(); t._aud.removeAttribute('src'); try{ t._aud.load(); }catch(e){} t._aud = null; }
-  t.querySelectorAll('.clip').forEach(c=>{ if(c.pause) c.pause(); c.remove(); });
+  t.querySelectorAll('.clip').forEach(c=>{ if(c.pause) c.pause(); if(c.tagName==='VIDEO'){ c.removeAttribute('src'); try{ c.load(); }catch(e){} } c.remove(); });   // a stopped clip lets go of its file and its decoder at once (many paused-but-loaded clips hung a phone)
   const card = t.closest('.card');
   if(card){ card.classList.remove('playing'); card.querySelectorAll('.ctl,.cprog').forEach(n=>n.remove()); }
 }
@@ -3769,7 +3821,11 @@ function buildControls(t, el, isGif){
   /* one press on the muted speaker turns sound on; from then on the speaker opens and closes a vertical volume slider (drag it to the bottom to mute) */
   vol.addEventListener('click',()=>{
     const wasOn = !AUDIO.muted && isAudible(t);
-    if(!wasOn){ soundOnlyFor(t); setMuted(false); t._soundOn = true; applyAudio(); return; }
+    if(!wasOn){
+      /* sound lives in the HD file: a tile playing the small one switches to it, at the same moment of the clip */
+      if(t.dataset.hd && (el.currentSrc || el.src) !== t.dataset.hd){ const at = el.currentTime; el.src = t.dataset.hd; el.addEventListener('loadedmetadata',()=>{ try{ el.currentTime = at; }catch(e){} },{once:true}); el.play().catch(()=>{}); }
+      soundOnlyFor(t); setMuted(false); t._soundOn = true; applyAudio(); return;
+    }
     const open = volwrap.classList.toggle('open'); vol.setAttribute('aria-expanded', open?'true':'false');
   });
   volr.addEventListener('input',()=>{
@@ -3836,6 +3892,7 @@ function startPlay(t){
   let el;
   const isGif = isGifFile(v);
   if(isGif){ el = document.createElement('img'); el.alt = ''; el.referrerPolicy = 'no-referrer'; el.src = v; }
+  else if(t._warm && t._warm.getAttribute('src')===v){ el = t._warm; t._warm = null; WARM.delete(t); el.play().catch(()=>{}); }   // already buffered in the band ahead: starts at once
   else {
     el = document.createElement('video');
     el.muted = true; el.loop = true; el.playsInline = true; el.preload = 'auto'; el.src = v;
@@ -3866,7 +3923,7 @@ function syncPlay(t){
   let want, tracked;
   const hv = !!(auto.hover && t._hover);   // the Play on hover switch
   if(LAYOUT==='list'){ want = false; tracked = false; }   // List rows are static: a blurred preview, no playback
-  else if(auto.all){ want = !!(hv || t._inView); tracked = true; }   // Autoplay all media in viewport: no cap, embeds included, on touch too
+  else if(auto.all){ want = !!(hv || (t._inView && ALLSET.has(t) && (t._playing || !flicking()))); tracked = true; }   // Autoplay all media in viewport: what is on screen, up to the device's ceiling, nearest the middle first; nothing new starts during a fast flick
   else if(auto.focus){ want = auto.hover && (t===focused || hv); tracked = auto.hover && t===focused; }
   else { want = hv; tracked = false; }
   if(want){ startPlay(t); if(tracked) playing.add(t); }
@@ -3874,9 +3931,49 @@ function syncPlay(t){
   applyAudio();
 }
 const playIO = new IntersectionObserver(es=>{
-  for(const e of es){ e.target._inView = e.isIntersecting; e.isIntersecting ? viewSet.add(e.target) : viewSet.delete(e.target); if(!auto.focus || auto.all) syncPlay(e.target); }
+  for(const e of es){ e.target._inView = e.isIntersecting; e.isIntersecting ? viewSet.add(e.target) : viewSet.delete(e.target); if(!auto.focus && !auto.all) syncPlay(e.target); }
+  if(auto.all) schedAll();
   if(auto.focus){ schedFocus(); if(!auto.all) return; }
 },{threshold:0.5});
+/* Autoplay (audit 3, phase 2; Alex, Dec 2026: replaces the old "no cap" rule). Best practice for a feed of clips:
+   - play only what is on screen (half visible or more), nearest the middle first, up to a ceiling the device can decode (6 on phones, 12 elsewhere);
+   - nothing new starts during a fast flick: clips start when the scroll settles (playing ones carry on);
+   - the band about one screen ahead and behind is buffered but not played (WARM: a paused, muted <video> per card, nearest first, 4 on phones and
+     8 elsewhere with Autoplay all, 2 / 3 for the single card in focus), so a card that scrolls in starts at once; beyond it nothing is kept, and a
+     stopped clip drops its file and decoder (clearPlayUI). Data saver: no buffering ahead. */
+const phoneish = () => touchMQ.matches || innerWidth <= 720;
+const saveData = () => !!(navigator.connection && navigator.connection.saveData);
+let ALLSET = new Set(), allRaf = 0, flickUntil = 0, sY = scrollY, sT = performance.now(), flickT = 0;
+const flicking = () => performance.now() < flickUntil;
+function pickAll(){
+  allRaf = 0; if(!auto.all) return;
+  const cap = phoneish() ? 6 : 12, mid = innerHeight/2;
+  const cands = [...viewSet].filter(t=>t.isConnected && t.dataset.v);
+  const keep = cands.length <= cap ? new Set(cands) : new Set(cands.map(t=>{ const r = t.getBoundingClientRect(); return [t, Math.abs((r.top+r.bottom)/2 - mid)]; }).sort((a,b)=>a[1]-b[1]).slice(0, cap).map(x=>x[0]));
+  const touched = new Set([...ALLSET, ...keep]); ALLSET = keep;
+  for(const t of touched) syncPlay(t);
+  for(const t of [...playing]) if(!t._hover && !ALLSET.has(t)) syncPlay(t);
+}
+const schedAll = () => { if(!allRaf) allRaf = requestAnimationFrame(pickAll); };
+addEventListener('scroll',()=>{
+  const now = performance.now(), dt = now - sT, dy = Math.abs(scrollY - sY); sY = scrollY; sT = now;
+  if(dt > 0 && dy/dt > 1.2){ flickUntil = now + 160; clearTimeout(flickT); flickT = setTimeout(()=>{ if(auto.all) schedAll(); schedWarm(); }, 180); }   // a fast flick: hold new starts until it slows
+  schedWarm();
+},{passive:true});
+addEventListener('scrollend',()=>{ flickUntil = 0; if(auto.all) schedAll(); schedWarm(); },{passive:true});
+const WARM = new Set(); let warmT = 0;
+const nearSet = new Set();
+const bandIO = new IntersectionObserver(es=>{ for(const e of es){ if(e.isIntersecting) nearSet.add(e.target); else { nearSet.delete(e.target); unwarm(e.target); } } schedWarm(); },{rootMargin:'100% 0px'});
+function unwarm(t){ if(t._warm){ t._warm.removeAttribute('src'); try{ t._warm.load(); }catch(e){} t._warm = null; } WARM.delete(t); }
+const schedWarm = () => { clearTimeout(warmT); warmT = setTimeout(doWarm, 150); };
+function doWarm(){
+  const on = LAYOUT!=='list' && (auto.all || (auto.focus && auto.hover)) && !saveData();
+  const cap = !on ? 0 : auto.all ? (phoneish() ? 4 : 8) : (phoneish() ? 2 : 3), mid = innerHeight/2;
+  const want = [...nearSet].filter(t=>t.isConnected && !t._playing && t.dataset.v && !/^(yt|rg):/.test(t.dataset.v) && !isGifFile(t.dataset.v))
+    .map(t=>{ const r = t.getBoundingClientRect(); return [t, Math.abs((r.top+r.bottom)/2 - mid)]; }).sort((a,b)=>a[1]-b[1]).slice(0, cap).map(x=>x[0]);
+  for(const t of [...WARM]) if(!want.includes(t) || t._playing) unwarm(t);
+  for(const t of want){ if(t._warm) continue; const w = document.createElement('video'); w.muted = true; w.loop = true; w.playsInline = true; w.preload = 'auto'; w.src = t.dataset.v; t._warm = w; WARM.add(t); }
+}
 /* Touch screens: play the one clip whose centre is closest to the middle of the visible area (below the filter bar). */
 let pfRaf = 0, pinned = null, pinY = 0;
 function pickFocus(){
@@ -3936,7 +4033,7 @@ function wirePlayable(t){
     host.addEventListener('focusin',e=>{ const x = cur(); if(x && !(e.target.matches && !e.target.matches(':focus-visible'))) setHover(x,'focus',true); });   // keyboard focus only: a mouse click leaves focus on the tile's link, which kept the clip playing after the pointer moved away
     host.addEventListener('focusout',e=>{ if(host.contains(e.relatedTarget)) return; const x = cur(); if(x) setHover(x,'focus',false); });
   }
-  playIO.observe(t);
+  playIO.observe(t); bandIO.observe(t);
   if(host.matches && host.matches(':hover')) setHover(t,'mouse',true);
 }
 /* Watchdog: the feed re-sorts and re-renders often, and a card that is detached and re-attached pauses its video without the observers noticing.
@@ -3953,7 +4050,7 @@ setInterval(()=>{
     }
   });
 },1000);
-function releasePlayable(t){ t._hover = t._mouse = t._focus = false; t._inView = false; viewSet.delete(t); if(focused===t){ focused = null; schedFocus(); } stopPlay(t); playing.delete(t); playIO.unobserve(t); }
+function releasePlayable(t){ t._hover = t._mouse = t._focus = false; t._inView = false; viewSet.delete(t); if(focused===t){ focused = null; schedFocus(); } stopPlay(t); playing.delete(t); playIO.unobserve(t); bandIO.unobserve(t); nearSet.delete(t); unwarm(t); ALLSET.delete(t); }
 (function(){
   /* Autoplay active card: the card under the pointer, with keyboard focus, or (touch) in focus plays. On by default. */
   const box = $('autohover'), KEY = 'saved-posts-autoplayhover';
@@ -3966,7 +4063,7 @@ function releasePlayable(t){ t._hover = t._mouse = t._focus = false; t._inView =
 (function(){
   /* Autoplay all media in viewport: every clip and embed on screen plays, and stops as it scrolls out. Off by default; it can be heavy. */
   const box = $('autoplayall'), KEY = 'saved-posts-autoplayall';
-  const apply = on => { auto.all = on; box.checked = on; document.querySelectorAll('.thumb[data-v]').forEach(syncPlay); schedFocus(); };
+  const apply = on => { auto.all = on; box.checked = on; document.querySelectorAll('.thumb[data-v]').forEach(syncPlay); if(on) schedAll(); schedFocus(); schedWarm(); };
   let on = false; try{ on = localStorage.getItem(KEY)==='1'; }catch(e){}
   auto.all = on; box.checked = on;
   box.addEventListener('change',()=>{ apply(box.checked); try{ localStorage.setItem(KEY, box.checked?'1':'0'); }catch(e){} });
@@ -4415,8 +4512,10 @@ function slim(d,rec){
   const rs = (/redgifs\.com\/(?:ifr|watch)\/([A-Za-z0-9]+)/i.exec((oe && oe.html) || '') || [])[1];
   const rd = /reveddit\.com\/(?:v|r)\/[A-Za-z0-9_]+\/comments\/([a-z0-9]+)/i.exec(u);   // a link post pointing at a Reveddit page
   const pvu = ((s.preview && s.preview.images && s.preview.images[0] && s.preview.images[0].source && s.preview.images[0].source.url) || '').replace(/&amp;/g,'&');
+  const pres = (s.preview && s.preview.images && s.preview.images[0] && s.preview.images[0].resolutions) || [];
+  const pmr = pres.filter(r=>r && r.width <= 1080 && r.width >= 640).pop(), pmu = pmr && pmr.url ? pmr.url.replace(/&amp;/g,'&') : '';   // Reddit's own copy about a screen wide (1080px)
   let [w,h] = pickDims(s); if(!w && ym){ w = 1280; h = 720; }
-  return {t:d.title||'', o:d.over_18?1:0, th:pickThumb(s).replace(/&amp;/g,'&') || oth, lq:pickLq(s), g:gm?gm[1]:undefined, rs:(!gm && rs) ? rs.toLowerCase() : undefined, pv:/^https?:/.test(pvu) ? pvu : undefined, ab:ab||undefined, rb:rb||undefined, yt:ym?ym[1]:undefined, gl, rd:rd?rd[1]:undefined,
+  return {t:d.title||'', o:d.over_18?1:0, th:pickThumb(s).replace(/&amp;/g,'&') || oth, lq:pickLq(s), g:gm?gm[1]:undefined, rs:(!gm && rs) ? rs.toLowerCase() : undefined, pv:/^https?:/.test(pvu) ? pvu : undefined, pm:/^https?:/.test(pmu) ? pmu : undefined, ab:ab||undefined, rb:rb||undefined, yt:ym?ym[1]:undefined, gl, rd:rd?rd[1]:undefined,
     m:type, u:(useLink || rd)?'':u, n:d.num_comments||0, s:d.score||0, a:d.author||'', c:d.created_utc||0, rec:rec||undefined, v:pickVideo(s), d:dur||undefined, w, h};
 }
 /* One archive request for a batch of ids. A 400 (the archive refused the request) is retried in smaller pieces, so one odd id or an archive-side limit
@@ -6047,14 +6146,14 @@ $('csvReconnect').addEventListener('click',async()=>{
    say). Nothing is kept or sent anywhere. */
 (function(){
   if(!/[?&]perf\b/.test(location.search)) return;
-  const P = {t0:0, first:0, hosts:{}, clips:[], seeks:[], long:0, longMs:0};
+  const P = {t0:0, first:0, hosts:{}, vids:{}, apis:{}, clips:[], seeks:[], long:0, longMs:0};
   const box = document.createElement('div'); box.id = 'perfbox'; box.setAttribute('role','status');
   box.style.cssText = 'position:fixed;left:8px;bottom:calc(72px + env(safe-area-inset-bottom,0px));z-index:9999;max-width:min(340px,calc(100vw - 16px));max-height:45vh;overflow:auto;padding:8px 10px;background:rgba(0,0,0,.82);color:#f1eee6;font:11px/1.4 ui-monospace,Consolas,monospace;border:1px solid rgba(255,255,255,.2);white-space:pre-wrap';
   const pre = document.createElement('div'), bar = document.createElement('div'); bar.style.cssText = 'display:flex;gap:6px;margin-top:6px';
   const btn = (label, fn) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.style.cssText = 'font:inherit;color:inherit;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.25);padding:3px 8px;cursor:pointer'; b.onclick = fn; bar.appendChild(b); return b; };
   box.append(pre, bar); document.body.appendChild(box);
   const host = u => { try{ return new URL(u).hostname; }catch(e){ return ''; } };
-  try{ new PerformanceObserver(l=>{ for(const e of l.getEntries()){ if(!/^(img|video|audio|other|fetch|xmlhttprequest)$/.test(e.initiatorType)) continue; const h = host(e.name); if(!h || h===location.hostname) continue; const a = P.hosts[h] || (P.hosts[h] = []); a.push(e.duration); if(a.length > 300) a.shift(); } }).observe({type:'resource', buffered:true}); }catch(e){}
+  try{ new PerformanceObserver(l=>{ for(const e of l.getEntries()){ const k = e.initiatorType, bin = k==='img' ? P.hosts : (k==='video' || k==='audio') ? P.vids : (k==='fetch' || k==='xmlhttprequest') ? P.apis : null; if(!bin) continue; const h = host(e.name); if(!h || h===location.hostname) continue; const a = bin[h] || (bin[h] = []); a.push(e.duration); if(a.length > 300) a.shift(); } }).observe({type:'resource', buffered:true}); }catch(e){}   // pictures, video files (whole download, not start time) and lookups apart
   try{ new PerformanceObserver(l=>{ for(const e of l.getEntries()){ P.long++; P.longMs += e.duration; } }).observe({type:'longtask', buffered:true}); }catch(e){}
   const where = v => v.closest && v.closest('#viewer') ? 'full screen' : 'tile';
   document.addEventListener('loadstart', e=>{ const v = e.target; if(v.tagName==='VIDEO') v._pt0 = performance.now(); }, true);
@@ -6075,6 +6174,8 @@ $('csvReconnect').addEventListener('click',async()=>{
       'first screen: '+(P.first > 0 ? (P.first/1000).toFixed(2)+'s' : P.first < 0 ? 'not within 60s' : 'measuring '+((performance.now()-P.t0)/1000).toFixed(1)+'s'),
       'long tasks: '+P.long+' ('+Math.round(P.longMs)+'ms)', 'pictures by host (count, median / p90 ms):'];
     Object.entries(P.hosts).sort((x,y)=>y[1].length-x[1].length).slice(0,8).forEach(([h,a])=>L.push('  '+h+': '+a.length+', '+q(a,.5)+' / '+q(a,.9)));
+    if(Object.keys(P.apis).length){ L.push('lookups by host (count, median / p90 ms):'); Object.entries(P.apis).sort((x,y)=>y[1].length-x[1].length).slice(0,6).forEach(([h,a])=>L.push('  '+h+': '+a.length+', '+q(a,.5)+' / '+q(a,.9))); }
+    if(Object.keys(P.vids).length){ L.push('video files, whole download, not start time (count, median ms):'); Object.entries(P.vids).sort((x,y)=>y[1].length-x[1].length).slice(0,4).forEach(([h,a])=>L.push('  '+h+': '+a.length+', '+q(a,.5))); }
     for(const w of ['tile','full screen']){ const a = P.clips.filter(c=>c.w===w).map(c=>c.ms); if(a.length) L.push('clip first frame, '+w+': '+a.length+', median '+q(a,.5)+'ms, p90 '+q(a,.9)+'ms'); }
     const last = P.clips.slice(-3).map(c=>'  '+c.w+' '+Math.round(c.ms)+'ms '+c.h); if(last.length) L.push('last clips:', ...last);
     for(const w of ['tile','full screen']){ const a = P.seeks.filter(c=>c.w===w).map(c=>c.ms); if(a.length) L.push('seek, '+w+': '+a.length+', median '+q(a,.5)+'ms, p90 '+q(a,.9)+'ms'); }

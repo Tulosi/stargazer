@@ -66,9 +66,9 @@ with sync_playwright() as p:
     check('Show always: every card on screen has its tray', ev("[...cardView].every(c=>c._lzOn)"))
     # 4. full screen fetches the next post ahead
     ev("openViewer(list[3])"); pg.wait_for_timeout(1000)
-    check('full screen fetches the next post ahead', ev("VIEW.warmFor === list[4] || (function(){ for(let j=4;j<list.length;j++) if(viewable(list[j])) return VIEW.warmFor===list[j]; })()"))
+    check('full screen fetches the next post ahead', ev("(function(){ for(let j=4;j<list.length;j++) if(viewable(list[j])) return VIEW.warms.some(w=>w.q===list[j]); })()"))
     ev("closeViewer()"); pg.wait_for_timeout(200)
-    check('closing full screen drops the fetch-ahead', ev("!VIEW.warm && !VIEW.warmFor"))
+    check('closing full screen drops the fetch-ahead', ev("VIEW.warms.length === 0"))
     check('no page errors', not errs)
     b.close()
 raise SystemExit(1 if bad else 0)
