@@ -1587,10 +1587,12 @@ function clearImgFail(p){ if(IMGFAIL[p.id]){ delete IMGFAIL[p.id]; saveImgFail()
    Reddit's and YouTube's picture servers are big CDNs that serve whole pages of thumbnails at once, so their loads start close together (FASTIMG);
    every other host (imgur, archives, odd mirrors) keeps the slow, polite spacing. Jobs for cards on screen go first, and jobs whose card is gone are dropped
    without spending a slot or a gap. */
-const IMGQ = {active:0, max:8, cap:8, okT:[], q:[], until:0, fails:[], timer:0, next:0, strikes:0, oks:0, tick:0, lastPause:0};
+const IMGQ = {active:0, max:10, cap:12, okT:[], q:[], until:0, fails:[], timer:0, next:0, strikes:0, oks:0, tick:0, lastPause:0};
 const HOSTPAUSE = {};   // host -> time before which that host is tried last (one flaky host shouldn't stall the rest)
 const hostOf = u => { try{ return new URL(u).hostname; }catch(e){ return ''; } };
-const FASTIMG = /(?:^|\.)(?:redd\.it|redditmedia\.com|ytimg\.com)$/i;
+/* Hosts built for heavy image traffic (Reddit, YouTube, imgur, RedGifs and the big media CDNs) start 25-70ms apart; everything else, archives above all,
+   keeps the slow 180-430ms lane. Imgur and RedGifs used to be in the slow lane, which alone made a first screen take about 6.5s on a 90ms network (audit 3). */
+const FASTIMG = /(?:^|\.)(?:redd\.it|redditmedia\.com|ytimg\.com|imgur\.com|redgifs\.com|giphy\.com|twimg\.com|media\.tumblr\.com)$/i;
 function imgSlot(job, img){ job.img = img; IMGQ.q.push(job); pumpImg(); }
 const jobGone = j => j.img && (!j.img.isConnected || (j.img._el && j.img._el._p!==j.img._p));
 function jobOnScreen(j){ try{ return !!(j.img && j.img._el && cardView.has(j.img._el)); }catch(e){ return false; } }   // cardView is declared further down the page
@@ -1608,14 +1610,25 @@ function pumpImg(){
   if(gap > 0){ if(!IMGQ.timer) IMGQ.timer = setTimeout(()=>{ IMGQ.timer = 0; pumpImg(); }, gap); return; }
   const job = nextJob(); if(!job) return;
   const first = job.img && job.img._cands && job.img._cands[0], fast = !!first && FASTIMG.test(hostOf(first)) && !IMGQ.strikes;
-  IMGQ.next = now + (fast ? 25 + Math.random()*45 : 180 + Math.random()*250);
+  IMGQ.next = now + (fast ? 8 + Math.random()*12 : 180 + Math.random()*250);   // CDNs: 8-20ms apart (the browser's own per-host connection limit does the rest); others stay polite
   let freed = false;
   IMGQ.active++;
   job(() => { if(freed) return; freed = true; IMGQ.active--; pumpImg(); });
   pumpImg();
 }
 /* A load worked: after enough successes in a row, win back concurrency lost to a pause and ease the back-off. */
-function noteImgOK(){
+/* Per-host results of the last 20s. A host is held back (HOSTPAUSE) only when it is pushing back (most of its recent loads failing), never for one dead
+   picture: old lists are full of dead imgur links, and one of them used to send every imgur tile to its slow fallbacks for a minute (audit 3, item 3). */
+const HOSTSTAT = {};
+function hostNote(url, ok){
+  const h = url && hostOf(url); if(!h) return;
+  const now = Date.now(), st = HOSTSTAT[h] || (HOSTSTAT[h] = {ok:[], bad:[]});
+  (ok ? st.ok : st.bad).push(now); st.ok = st.ok.filter(t=>now-t < 20000); st.bad = st.bad.filter(t=>now-t < 20000);
+  if(!ok && st.bad.length >= 6 && st.ok.length < st.bad.length/3) HOSTPAUSE[h] = now + 60000;
+  if(ok && HOSTPAUSE[h] && st.ok.length >= 3) delete HOSTPAUSE[h];   // it answers again
+}
+function noteImgOK(url){
+  hostNote(url, true);
   IMGQ.oks++; IMGQ.okT.push(Date.now()); if(IMGQ.okT.length > 40) IMGQ.okT.shift();
   if(IMGQ.oks >= 25){ IMGQ.oks = 0; if(IMGQ.max < IMGQ.cap) IMGQ.max++; else if(IMGQ.strikes > 0 && Date.now() - IMGQ.lastPause > 120000) IMGQ.strikes--; }
 }
@@ -1638,7 +1651,7 @@ function pauseImages(secs){
 }
 function noteImgFail(url){
   const now = Date.now(); IMGQ.fails.push(now); IMGQ.oks = 0;
-  const h = url && hostOf(url); if(h) HOSTPAUSE[h] = now + 60000;
+  hostNote(url, false);
   IMGQ.fails = IMGQ.fails.filter(t=>now-t < 10000);
   /* A run of dead pictures is not a server pushing back: only pause when almost nothing is loading successfully at the same time. */
   const okNow = IMGQ.okT.filter(t=>now-t < 10000).length;
@@ -1682,7 +1695,7 @@ function loadFirst(cands, stagger, cb){
     if(done || i!==started || i>=cands.length) return;
     started++;
     const im = new Image(); im.referrerPolicy = 'no-referrer'; probes.push(im);
-    const bad = () => { failed++; if(failed===1) noteImgFail(cands[i]); else { const h = hostOf(cands[i]); if(h) HOSTPAUSE[h] = Date.now() + 60000; }   // one failure per picture, however many addresses it tries
+    const bad = () => { failed++; if(failed===1) noteImgFail(cands[i]); else hostNote(cands[i], false);   // one failure per picture for the queue's pushback count; each address counts for its own host
       if(failed>=cands.length) finish(null,null,'failed'); else start(started); };
     im.onload = () => { if(isGonePic(im)) bad(); else finish(cands[i], im); };
     im.onerror = bad;
@@ -1713,7 +1726,7 @@ function startImg(img, attempt){
     const settle = (url, node, reason) => {
       if(!img.isConnected || el._p!==p){ done(); return; }
       if(url){
-        done(); anyImgOK = true; noteImgOK(); clearImgFail(p); seenAdd(url);
+        done(); anyImgOK = true; noteImgOK(url); clearImgFail(p); seenAdd(url);
         node.alt = ''; node.referrerPolicy = 'no-referrer';
         const holder = img.parentNode;
         img.replaceWith((mayMove(url,p) && freezeFrame(node)) || node);
@@ -1734,11 +1747,21 @@ function startImg(img, attempt){
     };
     loadFirst(live, 3500, (url, node, reason)=>{
       if(url || !arch.length || throttled()) settle(url, node, reason);
-      else loadFirst(arch, 8000, settle);
+      else { done(); archSlot(fin => loadFirst(arch, 8000, (u, n, r)=>{ fin(); settle(u, n, r); })); }   // the normal slot is freed for live pictures; archives wait in their own lane
     });
   };
   if(live.length && (SEEN.has(imgKey(hostLast(live)[0])) || /^data:image\//.test(live[0]))) run(()=>{});   // seen before, or a built-in picture (sample posts): no network, so no need to queue
   else imgSlot(run, img);
+}
+/* Wayback copies are slow (often seconds each), so they get their own lane: at most two at a time, on-screen cards first, and they never hold a slot
+   that a live picture could use (audit 3, item 4). */
+const ARCHQ = {active:0, q:[]};
+function archSlot(fn){ ARCHQ.q.push(fn); pumpArch(); }
+function pumpArch(){
+  while(ARCHQ.active < 2 && ARCHQ.q.length){
+    const fn = ARCHQ.q.shift(); ARCHQ.active++; let freed = false;
+    fn(() => { if(freed) return; freed = true; ARCHQ.active--; pumpArch(); });
+  }
 }
 /* No thumbnail but a video file: show its first frame as the still. */
 function startStill(v, done){
@@ -3548,7 +3571,7 @@ function viewerControls(v){
     volr.value = v.muted ? 0 : Math.round(v.volume*100);
     ctl.classList.toggle('paused', v.paused); VIEW.root.classList.toggle('vplaying', !v.paused); viewerWake();
   };
-  const sync = () => { const d = v.duration; if(d && isFinite(d)){ if(!scrubbing) seek.value = Math.round(v.currentTime/d*1000); time.textContent = fmtTime(v.currentTime)+' / '+fmtTime(d); } };
+  const sync = () => { const d = v.duration; if(d && isFinite(d)){ if(!scrubbing) seek.value = Math.round(v.currentTime/d*1000); time.textContent = fmtTime(scrubbing ? seek.value/1000*d : v.currentTime)+' / '+fmtTime(d); } };
   pp.addEventListener('click',e=>{ e.stopPropagation(); if(v.paused) v.play().catch(()=>{}); else v.pause(); });
   vol.addEventListener('click',e=>{
     e.stopPropagation();
@@ -3556,8 +3579,8 @@ function viewerControls(v){
     const open = volwrap.classList.toggle('open'); vol.setAttribute('aria-expanded', open?'true':'false');   // after that it opens and closes the volume flyout
   });
   volr.addEventListener('input',()=>{ const x = volr.value/100; if(x===0) v.muted = true; else { v.muted = false; v.volume = x; } });
-  seek.addEventListener('input',()=>{ scrubbing = true; const d = v.duration; if(d && isFinite(d)){ v.currentTime = seek.value/1000*d; sync(); } });
-  seek.addEventListener('change',()=>{ scrubbing = false; });
+  seek.addEventListener('input',()=>{ scrubbing = true; const d = v.duration; if(d && isFinite(d)){ smoothSeek(v, seek.value/1000*d); sync(); } });
+  seek.addEventListener('change',()=>{ const d = v.duration; if(d && isFinite(d)) smoothSeek(v, seek.value/1000*d, true); scrubbing = false; });
   ctl.querySelector('.vfs').addEventListener('click',e=>{ e.stopPropagation(); closeViewer(); });
   ctl.addEventListener('click',e=>e.stopPropagation());
   ['play','pause','volumechange'].forEach(ev=>v.addEventListener(ev,paint));
@@ -3698,6 +3721,19 @@ VIEW.root.querySelector('.vrail').addEventListener('click',e=>{
     toggleNsfw(p).then(()=>{ if(VIEW.cur===p) paintChrome(p); updatePostNav(); });
   }
 });
+/* Scrubbing: one seek in flight, the latest position wins, and a fast approximate seek (fastSeek, where the browser has it) while dragging; an exact
+   seek on release. Asking for an exact seek on every movement queued seeks behind each other on long or HD clips (audit 3, item 6). */
+function smoothSeek(el, t, exact){
+  if(!(t >= 0) || !isFinite(t)) return;
+  if(el.seeking && !exact){
+    el._seekTo = t;
+    if(!el._seekHook){ el._seekHook = true; el.addEventListener('seeked',()=>{ const n = el._seekTo; if(n != null){ el._seekTo = null; smoothSeek(el, n); } }); }
+    return;
+  }
+  el._seekTo = null;
+  if(!exact && typeof el.fastSeek === 'function'){ try{ el.fastSeek(t); return; }catch(e){} }
+  el.currentTime = t;
+}
 function buildControls(t, el, isGif){
   const card = t.closest('.card'); if(!card) return;
   ensureLayer(card);
@@ -3748,16 +3784,15 @@ function buildControls(t, el, isGif){
     if(d && isFinite(d)){
       const f = el.currentTime/d;
       if(!scrubbing) seek.value = Math.round(f*1000);
-      prog.style.width = (f*100)+'%';
-      time.textContent = fmtTime(el.currentTime)+' / '+fmtTime(d);
+      time.textContent = fmtTime(scrubbing ? seek.value/1000*d : el.currentTime)+' / '+fmtTime(d);   // while dragging, the time follows the thumb
     }
   };
   pp.addEventListener('click',()=>{
     if(el.paused){ t._userPaused = false; el.play().catch(()=>{}); } else { t._userPaused = true; el.pause(); }
     paint();
   });
-  seek.addEventListener('input',()=>{ scrubbing = true; const d = el.duration; if(d && isFinite(d)){ el.currentTime = seek.value/1000*d; sync(); } });
-  seek.addEventListener('change',()=>{ scrubbing = false; });
+  seek.addEventListener('input',()=>{ scrubbing = true; const d = el.duration; if(d && isFinite(d)){ smoothSeek(el, seek.value/1000*d); sync(); } });
+  seek.addEventListener('change',()=>{ const d = el.duration; if(d && isFinite(d)) smoothSeek(el, seek.value/1000*d, true); scrubbing = false; });
   ['play','pause','loadedmetadata','ended'].forEach(ev=>el.addEventListener(ev,()=>{ paint(); sync(); }));
   el.addEventListener('pause',()=>{ if(entry.aud) entry.aud.pause(); });
   el.addEventListener('play',applyAudio);
@@ -3875,12 +3910,14 @@ document.addEventListener('click',e=>{
 /* At most every 120ms while the page moves, plus once when it stops: each pick reads where the cards on screen are, and doing that on every scroll
    frame forced a layout per frame on phones (Nov 2026 speed pass). */
 let pfLast = 0, pfTail = 0;
+const focusNow = () => { clearTimeout(pfTail); if(pfRaf){ cancelAnimationFrame(pfRaf); pfRaf = 0; } pfLast = performance.now(); pickFocus(); };
 const schedFocus = () => {
-  clearTimeout(pfTail); pfTail = setTimeout(()=>{ if(!pfRaf) pfRaf = requestAnimationFrame(()=>{ pfRaf = 0; pfLast = performance.now(); pickFocus(); }); }, 140);
+  clearTimeout(pfTail); pfTail = setTimeout(focusNow, 60);   // a short tail, and scrollend (below) picks at once where the browser has it
   if(pfRaf || performance.now() - pfLast < 120) return;
   pfRaf = requestAnimationFrame(()=>{ pfRaf = 0; pfLast = performance.now(); pickFocus(); });
 };
 addEventListener('scroll',schedFocus,{passive:true});
+addEventListener('scrollend',()=>{ if(auto.focus) focusNow(); },{passive:true});   // the card in focus starts the moment a scroll stops (audit 3, item 5)
 addEventListener('resize',schedFocus);
 $('decktoggle') && $('decktoggle').addEventListener('click',()=>setTimeout(schedFocus,50));
 touchMQ.addEventListener && touchMQ.addEventListener('change',e=>{
@@ -6004,6 +6041,50 @@ $('csvReconnect').addEventListener('click',async()=>{
     else csvStatus('Permission was not granted.','warn');
   }catch(e){ csvStatus('Could not reconnect: '+e.message,'warn'); }
 });
+/* ?perf: an on-device speed readout (audit 3, item 1). Open the page with ?perf to see, on the device itself: how long the first screen of cards
+   takes to get its pictures, picture load times per host (from the browser's resource timing), each clip's time to first frame (tile and full screen),
+   each scrubber seek, and long tasks. Copy puts the text on the clipboard to send; Measure again restarts the first-screen clock (after a shuffle,
+   say). Nothing is kept or sent anywhere. */
+(function(){
+  if(!/[?&]perf\b/.test(location.search)) return;
+  const P = {t0:0, first:0, hosts:{}, clips:[], seeks:[], long:0, longMs:0};
+  const box = document.createElement('div'); box.id = 'perfbox'; box.setAttribute('role','status');
+  box.style.cssText = 'position:fixed;left:8px;bottom:calc(72px + env(safe-area-inset-bottom,0px));z-index:9999;max-width:min(340px,calc(100vw - 16px));max-height:45vh;overflow:auto;padding:8px 10px;background:rgba(0,0,0,.82);color:#f1eee6;font:11px/1.4 ui-monospace,Consolas,monospace;border:1px solid rgba(255,255,255,.2);white-space:pre-wrap';
+  const pre = document.createElement('div'), bar = document.createElement('div'); bar.style.cssText = 'display:flex;gap:6px;margin-top:6px';
+  const btn = (label, fn) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.style.cssText = 'font:inherit;color:inherit;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.25);padding:3px 8px;cursor:pointer'; b.onclick = fn; bar.appendChild(b); return b; };
+  box.append(pre, bar); document.body.appendChild(box);
+  const host = u => { try{ return new URL(u).hostname; }catch(e){ return ''; } };
+  try{ new PerformanceObserver(l=>{ for(const e of l.getEntries()){ if(!/^(img|video|audio|other|fetch|xmlhttprequest)$/.test(e.initiatorType)) continue; const h = host(e.name); if(!h || h===location.hostname) continue; const a = P.hosts[h] || (P.hosts[h] = []); a.push(e.duration); if(a.length > 300) a.shift(); } }).observe({type:'resource', buffered:true}); }catch(e){}
+  try{ new PerformanceObserver(l=>{ for(const e of l.getEntries()){ P.long++; P.longMs += e.duration; } }).observe({type:'longtask', buffered:true}); }catch(e){}
+  const where = v => v.closest && v.closest('#viewer') ? 'full screen' : 'tile';
+  document.addEventListener('loadstart', e=>{ const v = e.target; if(v.tagName==='VIDEO') v._pt0 = performance.now(); }, true);
+  document.addEventListener('playing', e=>{ const v = e.target; if(v.tagName!=='VIDEO' || !v._pt0) return; P.clips.push({ms:performance.now()-v._pt0, w:where(v), h:host(v.currentSrc||v.src)}); v._pt0 = 0; if(P.clips.length > 100) P.clips.shift(); }, true);
+  document.addEventListener('seeking', e=>{ const v = e.target; if(v.tagName==='VIDEO') v._ps0 = performance.now(); }, true);
+  document.addEventListener('seeked', e=>{ const v = e.target; if(v.tagName==='VIDEO' && v._ps0){ P.seeks.push({ms:performance.now()-v._ps0, w:where(v)}); v._ps0 = 0; if(P.seeks.length > 100) P.seeks.shift(); } }, true);
+  let fsT = 0;
+  const watchFirst = again => { clearInterval(fsT); if(again) P.t0 = performance.now(); P.first = 0; /* the first measurement counts from when the page started loading */ fsT = setInterval(()=>{
+    const vis = [...document.querySelectorAll('#grid .card')].filter(c=>{ const r = c.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight && r.height > 0; });
+    if(!vis.length) return;
+    const waiting = vis.filter(c=>c.querySelector('.ph') && !c.classList.contains('is-text')).length;
+    if(waiting <= Math.floor(vis.length*0.1)){ P.first = performance.now() - P.t0; clearInterval(fsT); }
+    else if(performance.now() - P.t0 > 60000){ P.first = -1; clearInterval(fsT); }
+  }, 100); };
+  const q = (a, f) => { if(!a.length) return '-'; const b = a.slice().sort((x,y)=>x-y); return Math.round(b[Math.min(b.length-1, Math.floor(b.length*f))]); };
+  const text = () => {
+    const L = ['Stargazer ?perf  '+new Date().toISOString().slice(0,19)+'  '+innerWidth+'x'+innerHeight+(matchMedia('(pointer:coarse)').matches?' touch':''),
+      'first screen: '+(P.first > 0 ? (P.first/1000).toFixed(2)+'s' : P.first < 0 ? 'not within 60s' : 'measuring '+((performance.now()-P.t0)/1000).toFixed(1)+'s'),
+      'long tasks: '+P.long+' ('+Math.round(P.longMs)+'ms)', 'pictures by host (count, median / p90 ms):'];
+    Object.entries(P.hosts).sort((x,y)=>y[1].length-x[1].length).slice(0,8).forEach(([h,a])=>L.push('  '+h+': '+a.length+', '+q(a,.5)+' / '+q(a,.9)));
+    for(const w of ['tile','full screen']){ const a = P.clips.filter(c=>c.w===w).map(c=>c.ms); if(a.length) L.push('clip first frame, '+w+': '+a.length+', median '+q(a,.5)+'ms, p90 '+q(a,.9)+'ms'); }
+    const last = P.clips.slice(-3).map(c=>'  '+c.w+' '+Math.round(c.ms)+'ms '+c.h); if(last.length) L.push('last clips:', ...last);
+    for(const w of ['tile','full screen']){ const a = P.seeks.filter(c=>c.w===w).map(c=>c.ms); if(a.length) L.push('seek, '+w+': '+a.length+', median '+q(a,.5)+'ms, p90 '+q(a,.9)+'ms'); }
+    return L.join('\n');
+  };
+  btn('Copy', ()=>{ const t = text(); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(()=>toast('Speed readout copied'), ()=>{ prompt('Copy the readout:', t); }); });
+  btn('Measure again', ()=>{ watchFirst(true); toast('Measuring the first screen again'); });
+  btn('Hide', ()=>{ box.hidden = true; });
+  watchFirst(); setInterval(()=>{ if(!box.hidden) pre.textContent = text(); }, 1000); pre.textContent = text();
+})();
 (async()=>{
   $('loadText').textContent = 'Opening your CSV...';
   const returned = await takeOAuthReturn();
