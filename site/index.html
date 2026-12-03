@@ -1723,7 +1723,7 @@ function seenAdd(u){
   clearTimeout(seenT); seenT = setTimeout(()=>{ try{ localStorage.setItem('saved-posts-seenimg', JSON.stringify([...SEEN])); }catch(e){} }, 1500);
 }
 const isArchiveUrl = u => /^https?:\/\/web\.archive\.org\//.test(u);
-const imgIO = new IntersectionObserver(es=>{ for(const e of es){ if(e.isIntersecting){ imgIO.unobserve(e.target); startImg(e.target); } } },{rootMargin:'150% 0px'});   // a screen and a half ahead: a dead post is found (and Hide broken media takes it out) before the scroll reaches it
+const imgIO = new IntersectionObserver(es=>{ for(const e of es){ if(e.isIntersecting){ imgIO.unobserve(e.target); startImg(e.target); } } },{rootMargin:'200% 0px'});   // two screens ahead (audit 3, item 13): a dead post is found (and Hide broken media takes it out) before the scroll reaches it
 function startImg(img, attempt){
   const p = img._p, el = img._el, all = img._cands || [];
   if(img.tagName==='VIDEO'){ imgSlot(done=>startStill(img, done), img); return; }
@@ -1991,13 +1991,13 @@ function healthOf(p){
   if(e.k!=='dead' && !c[e.i]) return null;
   return e;
 }
-const isDead = p => { const h = healthOf(p); return !!(h && h.k==='dead') || !!(metaOf(p) && metaOf(p).rgGone); };
+const isDead = p => { if(!metaOf(p)) return !!(HEALTH[p.id] && HEALTH[p.id].k==='dead'); const h = healthOf(p); return !!(h && h.k==='dead') || !!metaOf(p).rgGone; };   // before the preview data is read (a big list keeps it in IndexedDB), the saved verdict alone hides a known-dead post in the first render (audit 3, item 14)
 /* A tile with nothing to show (no thumbnail, no video, no image link to try) counts as broken too.
    Posts with no metadata at all only count once the archive lookup has finished, so a failed lookup doesn't hide everything. */
 let metaOK = false;
 function isBlank(p){
   const m = metaOf(p);
-  if(!m) return metaOK;
+  if(!m) return metaOK || !!IMGFAIL[p.id];
   if(m.rgGone) return true;
   if(rgNeeds(p)) return false;      // RedGifs file still being looked up
   if(m.m==='text') return false;    // text posts have no media by nature
@@ -3290,6 +3290,20 @@ function refresh(){
      keep them where they are instead of taking the whole feed down and building it again. */
   const kids = $('grid').children; let keep = list.length > 0 && kids.length > 0 && kids.length <= list.length;
   for(let i=0; keep && i<kids.length; i++) if(kids[i]._p !== list[i]) keep = false;
+  /* Posts that left the list (a dead one found, Hide broken media taking it out) while every other card on the page is still the head of the new
+     list: take just those cards out. A visible one fades away (180ms) while its neighbours glide into its place, instead of the whole feed
+     being rebuilt with a flash (audit 3, item 15). */
+  if(!keep && kids.length > 1 && list.length){
+    const head = new Set(list.slice(0, kids.length)), gone = [], kept = [];
+    for(const k of kids) (head.has(k._p) ? kept : gone).push(k);
+    if(gone.length && gone.length <= 24 && kept.every((k,i)=>k._p===list[i])){
+      const calm = LAYOUT!=='list' && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const seen = calm ? gone.filter(c=>cardView.has(c)).map(c=>[c, c.getBoundingClientRect()]) : [];
+      flipCols(()=>{ for(const c of gone) c.remove(); }, new Set(gone));
+      for(const [c,r] of seen) foldAway(c, r);
+      keep = true; if(typeof fillHoles==='function') try{ fillHoles(); }catch(e){}
+    }
+  }
   if(keep){ shown = kids.length; if(shown < Math.min(list.length, PAGE)) renderMore(); else updateMore(); updateChips(); updateSummary(); return; }
   const fade = kids.length > 0 && !refresh.quiet && !matchMedia('(prefers-reduced-motion: reduce)').matches;
   $('grid').replaceChildren(); shown = 0;
@@ -4395,12 +4409,12 @@ function cardSoon(px){ cardSoon.px = px; if(!cardSoon.f) cardSoon.f = requestAni
    on-screen cards before and one after the change (never per card in layoutCard), transform only, 300ms on the sheet curve. The card
    nearest the top of the screen stays where it was (the page scrolls under it). Skipped in List, under reduced motion and when more than
    60 cards are on screen. */
-function flipCols(change){
+function flipCols(change, leaving){
   const vis = LAYOUT==='list' || matchMedia('(prefers-reduced-motion: reduce)').matches ? [] : [...cardView].filter(c=>c.isConnected);
   if(!vis.length || vis.length > 60){ change(); return; }
   const before = new Map(vis.map(c=>[c, c.getBoundingClientRect()]));
   let anchor = null, at = Infinity;
-  for(const [c,r] of before) if(r.bottom > 60 && r.top < at){ at = r.top; anchor = c; }
+  for(const [c,r] of before) if(r.bottom > 60 && r.top < at && !(leaving && leaving.has(c))){ at = r.top; anchor = c; }
   change();
   if(anchor){ const d = anchor.getBoundingClientRect().top - at; if(Math.abs(d) > 1) scrollTo({top: scrollY + d, behavior:'instant'}); }
   for(const [c,r] of before){
@@ -4411,6 +4425,17 @@ function flipCols(change){
     c.animate([{transformOrigin:'0 0', transform:'translate('+dx+'px,'+dy+'px) scale('+sx+','+sy+')'}, {transformOrigin:'0 0', transform:'none'}],
       {duration:300, easing:'cubic-bezier(.32,.72,0,1)'});
   }
+}
+/* A card leaving the feed while on screen: a copy fades and shrinks a little where it stood (the card itself is out of the grid already). */
+function foldAway(c, r){
+  if(!r.width || r.bottom < 0 || r.top > innerHeight) return;
+  const g = c.cloneNode(true); g.removeAttribute('id'); g.setAttribute('aria-hidden','true'); g.inert = true; g.classList.add('fold-ghost');
+  g.querySelectorAll('video').forEach(v=>{ v.removeAttribute('src'); v.removeAttribute('autoplay'); });
+  Object.assign(g.style, {position:'fixed', left:r.left+'px', top:r.top+'px', width:r.width+'px', height:r.height+'px', margin:'0', zIndex:'1', pointerEvents:'none', contentVisibility:'visible'});
+  document.body.appendChild(g);
+  const end = () => g.remove();
+  const a = g.animate([{opacity:1, transform:'scale(1)'}, {opacity:0, transform:'scale(.94)'}], {duration:180, easing:'cubic-bezier(.23,1,.32,1)'});
+  a.onfinish = a.oncancel = end; setTimeout(end, 500);
 }
 /* Sets the tile count by number (pinch); false when that count is not offered here or is already chosen. */
 function setColsTo(n){
