@@ -1769,7 +1769,7 @@ function startStill(v, done){
   const p = v._p, list = (v._cands||[]).filter(u=>!/^(yt|rg):/.test(u)).slice(0,4); let i = 0, ended = false;
   const end = () => { if(!ended){ ended = true; done(); } };
   const tryNext = () => {
-    if(i>=list.length){ v.remove(); markImgFail(p); end(); return; }
+    if(i>=list.length){ end(); if(v._fallback && v.isConnected){ const f = v._fallback; v._fallback = null; f(); } else { v.remove(); markImgFail(p); } return; }
     const u = list[i++]; v.src = u + (u.includes('#') ? '' : '#t=0.1');
   };
   v.addEventListener('loadeddata',()=>{ anyImgOK = true; clearImgFail(p); v.classList.add('ready'); const ph = v.parentNode && v.parentNode.querySelector('.ph'); if(ph) ph.remove(); end(); },{once:true});
@@ -1777,6 +1777,7 @@ function startStill(v, done){
   v.addEventListener('play',()=>{ if(!v.paused) v.pause(); });   // a still stays a still, whatever the browser or an extension thinks about autoplay
   v.autoplay = false; v.loop = false; v.controls = false;
   setTimeout(end, 20000);
+  if(v._fallback) setTimeout(()=>{ if(!v.classList.contains('ready') && v._fallback && v.isConnected){ i = list.length; v.removeAttribute('src'); try{ v.load(); }catch(e){} tryNext(); } }, 4000);   // an mp4 still that has not shown a frame in 4s (a browser that will not load paused video) hands over to the GIF copies
   v.preload = 'metadata'; tryNext();
 }
 /* ---------- reader for posts recovered from an archive ----------
@@ -1854,12 +1855,13 @@ function fillCard(el,p){
   const v0 = vs[0] || '';
   const gl = m && m.gl && m.gl.length > 1 ? m.gl : null;
   const stats = m && !m.miss ? ((m.s||0) > 1 ? '<span>'+fmt(m.s)+' pts</span>' : '')+((m.n||0) > 0 ? '<a class="cm" href="'+esc(p.link)+'" target="_blank" rel="noopener noreferrer" title="Open the comments on Reddit">'+fmt(m.n)+(m.n===1?' comment':' comments')+'</a>' : '') : '';
-  const lq = !dead && m && m.lq && thumb && m.lq !== thumb && /^https:/.test(thumb) && !SEEN.has(imgKey(thumb)) ? m.lq : '';   // a picture seen before shows at once from the cache; no blur needed
+  const msStill = !!(thumb && m && m.ms && thumb===m.th && isAnimUrl(thumb) && !SEEN.has(imgKey(thumb)));   // a GIF tile's still from Reddit's small mp4 (a GIF seen before comes from the cache at once)
+  const lq = !dead && m && m.lq && !isAnimUrl(m.lq) && thumb && m.lq !== thumb && /^https:/.test(thumb) && !SEEN.has(imgKey(thumb)) ? m.lq : '';   // a picture seen before shows at once from the cache; no blur needed
   const ph = '<div class="ph'+(!m && !dead ? ' pending' : '')+'">'+(lq ? '<img class="lq" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" src="'+esc(lq)+'">' : '')+'<span>r/'+esc(p.sub)+(dead?'<br><small>media unavailable</small>':'')+'</span></div>';
   el._p = p; el._gi = 0; el.classList.toggle('is-dead', dead); el.classList.toggle('is-text', media==='text'); el.classList.toggle('is-star', FAVS.has(p.id));
   el.innerHTML =
     '<a class="thumb'+(nsfw?' nsfw':'')+'" data-open'+(v0 ? ' data-v="'+esc(v0)+'"'+(vs.length>1 ? ' data-vc="'+esc(vs.slice(1,12).join('|'))+'"' : '') : '')+(m && m.ab ? ' data-ab="'+esc(m.ab)+'"' : '')+(m && m.ha!==undefined ? ' data-ha="'+(m.ha?1:0)+'"' : '')+(hd && m && m.ha ? ' data-hd="'+esc(hd)+'"' : '')+' href="'+esc(href)+'" target="_blank" rel="noopener noreferrer" aria-label="Open: '+esc(titleOf(p)||'Post in r/'+p.sub)+'">'
-    + (thumb ? ph + '<img referrerpolicy="no-referrer" decoding="async" alt="">' : (v0 && !/^(yt|rg):/.test(v0) ? ph + '<video class="still" muted playsinline preload="none"></video>' : ph))
+    + (msStill ? ph + '<video class="still" muted playsinline preload="none"></video>' : thumb ? ph + '<img referrerpolicy="no-referrer" decoding="async" alt="">' : (v0 && !/^(yt|rg):/.test(v0) ? ph + '<video class="still" muted playsinline preload="none"></video>' : ph))
     + '<span class="badges"><span class="badge media'+(v0 ? ' playable' : '')+'">'+esc(MEDIA_LABEL[media]||media)+(gl ? ' 1/'+gl.length : '')+'</span>'
     + (nsfw ? '<span class="badge tag">NSFW</span>' : '') + '</span>'
     + (m && m.rec ? '<span class="badge rec" title="Rebuilt from an archive">Recovered: '+esc(m.rec)+'</span>' : '')
@@ -1903,7 +1905,11 @@ function fillCard(el,p){
     });
   };
   const img = el.querySelector('.thumb > img, .thumb > video.still');
-  if(img){ img._cands = img.tagName==='VIDEO' ? vs : cands; img._p = p; img._el = el; img._rescue = rescue; imgIO.observe(img); }
+  if(img){
+    img._cands = msStill ? [m.ms] : img.tagName==='VIDEO' ? vs : cands; img._p = p; img._el = el; img._rescue = rescue;
+    if(msStill) img._fallback = () => { const im = document.createElement('img'); im.referrerPolicy = 'no-referrer'; im.decoding = 'async'; im.alt = ''; im._cands = cands; im._p = p; im._el = el; im._rescue = rescue; img.replaceWith(im); startImg(im); };   // the mp4 failed: the GIF copies, frozen as before
+    imgIO.observe(img);
+  }
   else if(!dead && !h) rescue();
   layoutCard(el,p); cardTabs(el, !!el._kb);
   rgWatch(el,p);
@@ -4447,6 +4453,15 @@ function pickLq(s){
   const pv = s.preview && s.preview.images && s.preview.images[0], r = pv && pv.resolutions && pv.resolutions[0];
   return r && r.url && r.width <= 216 ? r.url.replace(/&amp;/g,'&') : undefined;
 }
+/* Reddit's preview of a GIF is an animated GIF itself (often several MB even at 320px, and the tile only shows its first frame), while the same
+   preview also comes as a small mp4 whose first frame arrives with its first bytes: a GIF tile's still comes from that mp4 (m.ms; '' when Reddit
+   has none) and the GIF stays the fallback (after phase 2's ?perf readout: external-preview.redd.it p90 3s). */
+function pickMs(s){
+  const pv = s.preview && s.preview.images && s.preview.images[0], mp = pv && pv.variants && pv.variants.mp4;
+  if(!mp) return '';
+  const rs = mp.resolutions||[], r = rs.find(x=>x.width>=320)||rs[rs.length-1]||mp.source;
+  return r && /^https?:/.test(r.url||'') ? r.url.replace(/&amp;/g,'&') : '';
+}
 function mediaType(s,d,rec){
   if(!rec && d.removed_by_category) return 'removed';
   const u = (s.url_overridden_by_dest||s.url||'').toLowerCase();
@@ -4515,7 +4530,8 @@ function slim(d,rec){
   const pres = (s.preview && s.preview.images && s.preview.images[0] && s.preview.images[0].resolutions) || [];
   const pmr = pres.filter(r=>r && r.width <= 1080 && r.width >= 640).pop(), pmu = pmr && pmr.url ? pmr.url.replace(/&amp;/g,'&') : '';   // Reddit's own copy about a screen wide (1080px)
   let [w,h] = pickDims(s); if(!w && ym){ w = 1280; h = 720; }
-  return {t:d.title||'', o:d.over_18?1:0, th:pickThumb(s).replace(/&amp;/g,'&') || oth, lq:pickLq(s), g:gm?gm[1]:undefined, rs:(!gm && rs) ? rs.toLowerCase() : undefined, pv:/^https?:/.test(pvu) ? pvu : undefined, pm:/^https?:/.test(pmu) ? pmu : undefined, ab:ab||undefined, rb:rb||undefined, yt:ym?ym[1]:undefined, gl, rd:rd?rd[1]:undefined,
+  const th = pickThumb(s).replace(/&amp;/g,'&') || oth, anim = isAnimUrl(th), lq0 = pickLq(s);
+  return {t:d.title||'', o:d.over_18?1:0, th, lq:anim && lq0 && isAnimUrl(lq0) ? undefined : lq0, ms:anim ? pickMs(s) : undefined, g:gm?gm[1]:undefined, rs:(!gm && rs) ? rs.toLowerCase() : undefined, pv:/^https?:/.test(pvu) ? pvu : undefined, pm:/^https?:/.test(pmu) ? pmu : undefined, ab:ab||undefined, rb:rb||undefined, yt:ym?ym[1]:undefined, gl, rd:rd?rd[1]:undefined,
     m:type, u:(useLink || rd)?'':u, n:d.num_comments||0, s:d.score||0, a:d.author||'', c:d.created_utc||0, rec:rec||undefined, v:pickVideo(s), d:dur||undefined, w, h};
 }
 /* One archive request for a batch of ids. A 400 (the archive refused the request) is retried in smaller pieces, so one odd id or an archive-side limit
@@ -4578,6 +4594,8 @@ async function loadAll(){
   /* RedGifs posts saved from the Subreddit viewer may not carry the clip's exact file name (its capitals matter), which is what lets the card play the real file with the native controls.
      The archive copy usually has it, so ask once a day for the ones still missing it. */
   const regrab = new Set(POSTS.filter(p=>{ const m = META[p.id]; return m && !m.miss && !m.g && !m.rgDone && !m.rgGone && rgSlug(p) && !(m.gTry && Date.now()-m.gTry < 864e5); }).map(p=>p.id));
+  /* GIF posts cached before the small mp4 still (m.ms) was kept: looked up once more, a single time */
+  POSTS.forEach(p=>{ const m = META[p.id]; if(m && !m.miss && !m.rec && m.ms===undefined && !m.msTry && isAnimUrl(m.th||'') && /^https?:\/\/(?:external-)?preview\.redd\.it\//i.test(m.th)) regrab.add(p.id); });
   const todo = POSTS.filter(p=>!META[p.id] || regrab.has(p.id));
   POSTS.filter(p=>p.del && !META[p.id]).forEach(p=>META[p.id]={t:'',o:0,th:'',m:'removed',u:'',n:0,s:0,a:'',c:0,miss:1});
   /* Posts already on the page (in the order shown) are asked for first, so the first screen fills before the rest of a long list. */
@@ -4615,11 +4633,11 @@ async function loadAll(){
     for(const d of data){
       got.add(d.id);
       /* archive copy has no usable title -> treat as removed so the recovery pass can try other sources */
-      if(regrab.has(d.id) && META[d.id]){ const old = META[d.id], fresh = badTitle(d.title) ? null : slim(d); old.gTry = Date.now(); if(fresh && fresh.g) old.g = fresh.g; if(fresh && !old.th && fresh.th) old.th = fresh.th; continue; }
+      if(regrab.has(d.id) && META[d.id]){ const old = META[d.id], fresh = badTitle(d.title) ? null : slim(d); old.gTry = Date.now(); old.msTry = 1; if(fresh && fresh.ms!==undefined){ old.ms = fresh.ms; old.lq = fresh.lq; } if(fresh && fresh.g) old.g = fresh.g; if(fresh && !old.th && fresh.th) old.th = fresh.th; continue; }
       META[d.id] = badTitle(d.title) ? {t:'',o:d.over_18?1:0,th:'',m:'removed',u:'',n:0,s:0,a:'',c:0,miss:1} : slim(d);
     }
     /* Not in any archive yet (usually very recent saves): leave as "Not loaded" with the CSV title, retried next visit. */
-    for(const p of chunk){ if(got.has(p.id)) continue; if(regrab.has(p.id) && META[p.id]) META[p.id].gTry = Date.now(); else missing++; }
+    for(const p of chunk){ if(got.has(p.id)) continue; if(regrab.has(p.id) && META[p.id]){ META[p.id].gTry = Date.now(); META[p.id].msTry = 1; } else missing++; }
     done += chunk.length; if(Date.now()-cacheSavedAt > 4000) saveCache();   // writing a big cache after every batch costs more than it saves
     setProgress('Loading previews '+done.toLocaleString()+' / '+total.toLocaleString());
     onMeta(chunk);
