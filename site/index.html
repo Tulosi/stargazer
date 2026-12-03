@@ -1481,7 +1481,12 @@ function freezeFrame(im){
    post showed a stranger's infographic as its preview. Those posts use Reddit's preview and the archives instead. */
 const imgurPic = u => { const m = /^https?:\/\/(?:i\.|m\.|www\.)?imgur\.com\/(?!a\/|gallery\/|t\/|r\/|user\/)([A-Za-z0-9]{5,8})(?:[.?#]|$)/i.exec(u||''); return m ? 'https://i.imgur.com/'+m[1]+'.jpg' : ''; };
 /* Imgur answers NAME.jpg for a video or GIF post with the moving file itself, so a still address is no promise of a still picture: on a GIF / video post an imgur picture is frozen too. */
-const mayMove = (url,p) => isAnimUrl(url) || (/^https?:\/\/(?:i\.)?imgur\.com\//i.test(url) && /^(?:gif|video)$/.test(mediaOf(p)));
+/* Imgur's own still thumbnail of an image: the id plus a size letter (l = 640px), as a .jpg. It is a still even for a GIF or video post and a fraction
+   of the original's size, so a tile asks for it before the full file (after phase 2's ?perf readout: i.imgur.com pictures p90 13s). Ids are 5 or 7
+   characters, so a 6 or 8 character name ending in a size letter is a thumbnail. */
+const imgurThumb = u => { const j = imgurPic(u); return j ? j.replace(/\.jpg$/, 'l.jpg') : ''; };
+const isImgurThumb = u => /^https?:\/\/i\.imgur\.com\/(?:[A-Za-z0-9]{5}|[A-Za-z0-9]{7})[sbtmlh]\.jpg$/i.test(u||'');
+const mayMove = (url,p) => isAnimUrl(url) || (/^https?:\/\/(?:i\.)?imgur\.com\//i.test(url) && !isImgurThumb(url) && /^(?:gif|video)$/.test(mediaOf(p)));
 function imgCandidates(p){
   const m = metaOf(p), prim = [], arch = [];
   if(!m) return [];
@@ -1489,6 +1494,7 @@ function imgCandidates(p){
   add(prim, m.th);
   const pr = /^https?:\/\/preview\.redd\.it\/([^\/?#]+)/i.exec(m.th||'');
   if(pr) add(prim, 'https://i.redd.it/'+pr[1]);                 // the same image without the signed-URL requirement
+  add(prim, imgurThumb(m.u));                                      // imgur's 640px still before any full-size imgur file
   const direct = m.u && /\.(jpe?g|png|webp|gif)(\?|$)/i.test(m.u) ? m.u : '';
   add(prim, direct);
   const ij = imgurPic(m.u);
