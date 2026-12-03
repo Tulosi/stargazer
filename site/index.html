@@ -4426,7 +4426,7 @@ function flipCols(change, leaving){
       {duration:300, easing:'cubic-bezier(.32,.72,0,1)'});
   }
 }
-/* A card leaving the feed while on screen: a copy fades and shrinks a little where it stood (the card itself is out of the grid already). */
+/* A card leaving the feed while on screen: a copy of it fades and shrinks a little where it stood (the card itself is already out of the grid). */
 function foldAway(c, r){
   if(!r.width || r.bottom < 0 || r.top > innerHeight) return;
   const g = c.cloneNode(true); g.removeAttribute('id'); g.setAttribute('aria-hidden','true'); g.inert = true; g.classList.add('fold-ghost');
